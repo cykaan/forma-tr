@@ -795,3 +795,86 @@ fn seeded_plates_with_many_holes_stay_watertight() {
         assert_plate(&outer, &holes, &format!("case {case}"));
     }
 }
+
+/// Two unit cubes as two GLB primitives: the first has no material, the second is red.
+fn mixed_material_glb() -> Vec<u8> {
+    let faces: [[u16; 3]; 12] = [[0,2,1],[1,2,3],[4,5,6],[5,7,6],[0,1,4],[1,5,4],[2,6,3],[3,6,7],[0,4,2],[2,4,6],[1,3,5],[3,7,5]];
+    let mut bin: Vec<u8> = Vec::new();
+    let (mut views, mut accs, mut prims) = (Vec::new(), Vec::new(), Vec::new());
+    for (k, ox) in [0.0f32, 3.0].into_iter().enumerate() {
+        let start = bin.len();
+        for x in [0.0, 1.0] { for y in [0.0f32, 1.0] { for z in [0.0f32, 1.0] {
+            for c in [ox + x, y, z] { bin.extend_from_slice(&c.to_le_bytes()); }
+        }}}
+        views.push(serde_json::json!({"buffer":0,"byteOffset":start,"byteLength":96,"target":34962}));
+        accs.push(serde_json::json!({"bufferView":views.len()-1,"componentType":5126,"count":8,"type":"VEC3","min":[ox,0,0],"max":[ox+1.0,1,1]}));
+        let istart = bin.len();
+        for f in faces { for i in f { bin.extend_from_slice(&i.to_le_bytes()); } }
+        views.push(serde_json::json!({"buffer":0,"byteOffset":istart,"byteLength":72,"target":34963}));
+        accs.push(serde_json::json!({"bufferView":views.len()-1,"componentType":5123,"count":36,"type":"SCALAR"}));
+        let mut p = serde_json::json!({"attributes":{"POSITION":accs.len()-2},"indices":accs.len()-1});
+        if k == 1 { p["material"] = serde_json::json!(0); }
+        prims.push(p);
+    }
+    let j = serde_json::json!({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
+        "meshes":[{"primitives":prims}],"materials":[{"pbrMetallicRoughness":{"baseColorFactor":[1,0,0,1]}}],
+        "accessors":accs,"bufferViews":views,"buffers":[{"byteLength":bin.len()}]});
+    let mut js = j.to_string().into_bytes();
+    while js.len() % 4 != 0 { js.push(b' '); }
+    let mut out = Vec::new();
+    for v in [0x4654_6C67u32, 2, (12 + 8 + js.len() + 8 + bin.len()) as u32, js.len() as u32, 0x4E4F_534A] { out.extend_from_slice(&v.to_le_bytes()); }
+    out.extend_from_slice(&js);
+    for v in [bin.len() as u32, 0x004E_4942] { out.extend_from_slice(&v.to_le_bytes()); }
+    out.extend_from_slice(&bin);
+    out
+}
+
+#[test]
+fn issue_187_glb_primitive_without_material_keeps_the_default() {
+    let m = forma_core::import::import_mesh_bytes_with_opts(&mixed_material_glb(), "glb", None).unwrap();
+    assert_eq!(m.materials.len(), 2, "default slot + red");
+    assert_eq!(m.materials[0], forma_core::Material::default());
+    assert!((m.materials[1].color[0] - 1.0).abs() < 1e-5 && m.materials[1].color[1] < 1e-5, "{:?}", m.materials[1].color);
+    let red = m.faces.iter().filter(|f| f.mat_id == 1).count();
+    let plain = m.faces.iter().filter(|f| f.mat_id == 0).count();
+    assert_eq!((plain, red), (12, 12));
+}
+
+#[test]
+fn issue_186_section_loop_count_does_not_depend_on_model_scale() {
+    use forma_core::primitives::make_cylinder;
+    use forma_core::spatial::section_z;
+    for (r, h) in [(0.001, 0.02), (1.0, 20.0), (1000.0, 20.0)] {
+        let c = make_cylinder(r, h, 64, 1);
+        assert_eq!(section_z(&c, 0.0).loops, 1, "cylinder r={r}");
+    }
+    // A pipe has two loops at any scale.
+    for s in [0.001, 1.0, 1000.0] {
+        let p = forma_core::primitives::make_pipe(2.0 * s, s, 20.0 * s, 64, 1).unwrap();
+        assert_eq!(section_z(&p, 0.0).loops, 2, "pipe scale={s}");
+    }
+}
+
+#[test]
+fn issue_183_concave_quad_splits_along_its_inner_diagonal() {
+    use forma_core::math::Vec3;
+    use forma_core::PolyMesh;
+    // Arrowhead: the shorter diagonal (1-3) runs outside the quad; only 0-2 is inside.
+    let mut m = PolyMesh::new();
+    let v: Vec<usize> = [(-5.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)]
+        .iter()
+        .map(|&(x, y)| m.add_vert(Vec3::new(x, y, 0.0)))
+        .collect();
+    // CCW seen from +Z: A, D, C, B  ->  reorder so that vertex 1 is the reflex corner.
+    let f = m.add_face(smallvec::smallvec![v[0], v[3], v[1], v[2]], 1, None);
+    let n = m.face_normal(f);
+    let tris = m.triangulate_face(f);
+    assert_eq!(tris.len(), 2);
+    let mut area = 0.0;
+    for [a, b, c] in tris {
+        let cr = (m.verts[b] - m.verts[a]).cross(m.verts[c] - m.verts[a]);
+        assert!(cr.dot(n) > 0.0, "triangle folds against the quad");
+        area += 0.5 * cr.len();
+    }
+    assert!((area - 4.0).abs() < 1e-12, "covers the quad exactly once: {area}");
+}
