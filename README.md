@@ -11,6 +11,9 @@
 > - Resim dokusu: `mat("tuğla", texture="tugla.png", texture_scale=2)`. PNG/JPEG resim .glb dosyasına gömülür.
 > - Işık ve kamera: `light("güneş", type="sun")`, `light("lamba", type="point", at=…)`, `camera("giris", at=…, target=…)`. .glb dosyasına standart glTF ışık ve kamerası olarak yazılır.
 > - Düzeltme: delikli zemin planları (örneğin avlulu binalar) artık her durumda su geçirmez çıkıyor (orijinaldeki #184 hatası).
+> - Hız: çok sayıda delik veya çıkıntı içeren işlemler 5–10 kat hızlı (400 delikli plaka 12,5 sn → 1,4 sn; orijinaldeki #193).
+> - Düzeltme: sadece kenardan veya köşeden değen parçalar artık kaymadan, kesin ölçülerle birleşiyor (#190).
+> - Düzeltmeler: GLB malzeme kaybı (#187), kesit halka sayısı (#186), içe göçük yüz dışa aktarımı (#183), `--json` hata çıktısı (#189), SVG çizimlerde eğri yüzeyler (#188), bevel'de malzeme kaybı (#173), simetri ve duvar kalınlığı ölçümü (#185).
 > - Büyük modeller: 200.000 yerine 2.000.000 üçgene kadar model açılabiliyor (ayarlanabilir: `--max-faces`). Sınırı aşan dosyalar "dosya bozuk" yerine "model çok büyük" hatası veriyor.
 >
 > **Boyut hedefi:** komut satırı programı en fazla 3 MB (şu an 2,33 MB; orijinal belgelerdeki ~1,7 MB değeri Forma-TR için geçerli değil).
