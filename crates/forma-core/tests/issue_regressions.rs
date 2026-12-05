@@ -600,9 +600,9 @@ fn inset_that_cannot_fit_or_is_not_positive_is_an_error() {
 fn text3d_names_unsupported_characters() {
     use forma_core::primitives::make_text_3d;
     assert!(make_text_3d("Acao 12-3.4_5:6", 0.5, 0.1, 1).is_ok());
-    let err = make_text_3d("A\u{e7}\u{e3}o \u{f1} \u{20ac}", 0.5, 0.1, 1).unwrap_err();
+    let err = make_text_3d("A\u{e3}o \u{f1} \u{20ac}", 0.5, 0.1, 1).unwrap_err();
     assert!(err.starts_with("text3d: unsupported character"), "{err}");
-    for c in ["\u{e7}", "\u{e3}", "\u{f1}", "\u{20ac}"] {
+    for c in ["\u{e3}", "\u{f1}", "\u{20ac}"] {
         assert!(err.contains(c), "error must list {c}: {err}");
     }
     assert!(make_text_3d("A!B", 0.5, 0.1, 1).unwrap_err().contains("'!'"));
@@ -667,4 +667,35 @@ fn remesh_bisect_direct_watertight_across_offsets_and_hollow_shells() {
         q_inv.volume,
         hd_inv.volume
     );
+}
+
+#[test]
+fn text3d_draws_turkish_letters_watertight() {
+    use forma_core::primitives::make_text_3d;
+    let h = 0.7;
+    let cell = h / 7.0;
+    for txt in ["ÇĞİIÖŞÜ", "çğıiöşü", "Şişli Çarşı", "GÜZEL İSTANBUL", "hâlâ kâr"] {
+        let m = make_text_3d(txt, h, 0.1, 1).unwrap_or_else(|e| panic!("{txt}: {e}"));
+        let inv = forma_core::MeshInvariants::compute(&m);
+        assert!(inv.watertight && inv.non_manifold_edges == 0 && inv.volume > 0.0, "{txt}: {inv:?}");
+    }
+    // Marks add geometry outside the plain letter: above for Ö/Ğ/İ/Ü/Â, below for Ç/Ş.
+    let bb = |t: &str| make_text_3d(t, h, 0.1, 1).unwrap().aabb();
+    for (plain, marked, up) in [("O", "Ö", true), ("U", "Ü", true), ("G", "Ğ", true), ("I", "İ", true),
+                                ("A", "Â", true), ("C", "Ç", false), ("S", "Ş", false)] {
+        let (p, m) = (bb(plain), bb(marked));
+        if up {
+            assert!(m.max.y > p.max.y + cell, "{marked} mark must sit above the cap height");
+            assert!((m.min.y - p.min.y).abs() < 1e-9, "{marked} baseline must not move");
+        } else {
+            assert!(m.min.y < p.min.y - 0.5 * cell, "{marked} cedilla must sit below the baseline");
+            assert!((m.max.y - p.max.y).abs() < 1e-9, "{marked} top must not move");
+        }
+    }
+    // Turkish casing: with Turkish letters present, 'i' gets a dot and 'ı' does not.
+    let vol = |t: &str| forma_core::MeshInvariants::compute(&make_text_3d(t, h, 0.1, 1).unwrap()).volume;
+    assert!(vol("şi") > vol("şı"));
+    assert!((vol("ı") - vol("I")).abs() < 1e-12);
+    // Without Turkish letters, ASCII text renders exactly as before.
+    assert!((vol("pizza") - vol("PIZZA")).abs() < 1e-12);
 }

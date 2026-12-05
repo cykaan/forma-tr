@@ -1,3 +1,14 @@
+# Forma-TR
+
+> **Bu depo, [wrong-nebula/forma](https://github.com/wrong-nebula/forma) projesinden türetilmiş (fork) Türkçe odaklı bir versiyondur.** Orijinal Forma'nın bütün emeği ve hakları sahiplerine aittir. Bu versiyon da orijinali gibi [GPL-3.0-or-later](LICENSE) lisanslıdır.
+>
+> **Forma-TR'de eklenenler:**
+> - 3D yazıda (`text3d`) Türkçe harfler: Ç Ğ İ I Ö Ş Ü ve â î û. Küçük harfler Türkçe kurala göre büyütülür (i → İ, ı → I).
+>
+> Orijinal belgeler aşağıda değiştirilmeden duruyor.
+
+---
+
 # Forma
 
 **A ~1.7 MB native / ~0.8 MB WASM pure-Rust headless 3D polyhedral modeling engine built for AI agents — CLI, WASM, and MCP server.**
