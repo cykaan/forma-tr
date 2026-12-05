@@ -312,6 +312,24 @@ pub fn bevel_edges_with_warning(
                 after.boundary_edges, after.non_manifold_edges
             ));
         }
+        // A width squeezed by neighbouring edges can also fold faces through each other (#241).
+        // Only then is the (costlier) self-intersection test run, and only a bevel that turns a
+        // clean input into a self-intersecting one is rejected.
+        if warning.as_deref().is_some_and(|w| w.contains("clamped to")) {
+            use crate::boolean::{check_self_intersections_with_witness, OverlapCheck, SELF_INTERSECTION_BUDGET};
+            if let (OverlapCheck::Overlap, at) = check_self_intersections_with_witness(&out, SELF_INTERSECTION_BUDGET) {
+                if check_self_intersections_with_witness(mesh, SELF_INTERSECTION_BUDGET).0 == OverlapCheck::Clear {
+                    let near = at
+                        .filter(|p| p.is_finite())
+                        .map(|p| format!(" near ({:.3}, {:.3}, {:.3})", p.x, p.y, p.z))
+                        .unwrap_or_default();
+                    return Err(format!(
+                        "bevel: width={width} folds faces through each other{near} (there is almost no room between \
+                         these edges); use a smaller width, select fewer edges, or bevel before adding fine detail"
+                    ));
+                }
+            }
+        }
     }
     Ok((out, warning))
 }
