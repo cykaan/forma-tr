@@ -436,16 +436,30 @@ fn main() {
                     "NOTE: scene has {total_objs} objects, but exported/rendered only the last part ('{last}') because --scene was not set. Pass --scene to export/render all {total_objs} objects together."
                 );
             }
+            // An output that cannot be written fails the whole run: report it in the requested
+            // format (a JSON error object with --json, #189) and remove files this run already wrote,
+            // so no partial result is left behind.
+            let mut written: Vec<std::path::PathBuf> = Vec::new();
+            let fail = |msg: String, written: &[std::path::PathBuf]| -> ! {
+                for f in written {
+                    let _ = std::fs::remove_file(f);
+                }
+                if as_json {
+                    println!("{}", serde_json::json!({ "ok": false, "error": msg }));
+                } else {
+                    eprintln!("ERR: {msg}");
+                }
+                process::exit(1);
+            };
             if let Some(ref out) = out_path {
                 if export_scene {
                     if let Err(e) = scene.export_scene_path(out) {
-                        eprintln!("ERR: scene export failed: {e}");
-                        process::exit(1);
+                        fail(format!("scene export failed: {e}"), &written);
                     }
                 } else if let Err(e) = scene.export(out, None) {
-                    eprintln!("ERR: export failed: {e}");
-                    process::exit(1);
+                    fail(format!("export failed: {e}"), &written);
                 }
+                written.push(out.into());
             }
             if let Some(ref png) = render_path {
                 let res = if export_scene {
@@ -454,9 +468,9 @@ fn main() {
                     scene.render_preview_view(png, None, render_size, &render_view)
                 };
                 if let Err(e) = res {
-                    eprintln!("ERR: render failed: {e}");
-                    process::exit(1);
+                    fail(format!("render failed: {e}"), &written);
                 }
+                written.push(png.into());
             }
             if let Some(ref svg) = draw_path {
                 let res = if export_scene {
@@ -465,9 +479,9 @@ fn main() {
                     scene.export_blueprint_svg(svg, None)
                 };
                 if let Err(e) = res {
-                    eprintln!("ERR: draw failed: {e}");
-                    process::exit(1);
+                    fail(format!("draw failed: {e}"), &written);
                 }
+                written.push(svg.into());
             }
             let lint_report = if critique {
                 let opts = LintOptions {

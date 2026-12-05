@@ -57,3 +57,21 @@ fn issue_84_strict_invariant_failure_exits_with_code_3() {
     assert_eq!(code_ok, 0);
     assert!(stdout_ok.contains("WT=ok"));
 }
+
+#[test]
+fn issue_189_failed_render_with_json_prints_an_error_object_and_leaves_no_partial_files() {
+    let dir = std::env::temp_dir().join(format!("forma_189_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let glb = dir.join("partial.glb");
+    let png = dir.join("missing-dir").join("fail.png");
+    let (code, stdout, _) = run_forma(
+        &["eval", "--json", "--out", glb.to_str().unwrap(), "--render", png.to_str().unwrap(), "-"],
+        "a=box(1,1,1)\n",
+    );
+    assert_eq!(code, 1);
+    let v: serde_json::Value = serde_json::from_str(stdout.trim()).expect("stdout is one JSON object");
+    assert_eq!(v["ok"], false);
+    assert!(v["error"].as_str().unwrap().contains("render failed"));
+    assert!(!glb.exists(), "the GLB written before the failure is removed");
+    let _ = std::fs::remove_dir_all(&dir);
+}
