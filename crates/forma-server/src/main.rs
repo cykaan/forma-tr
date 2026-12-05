@@ -633,6 +633,10 @@ fn send_503(mut s: TcpStream, reason: &'static str) {
 }
 
 fn main() {
+    // Multi-tenant worker: keep the conservative 200k face budget unless the operator opts in.
+    if std::env::var_os("FORMA_MAX_FACES").is_none() {
+        forma_core::import::set_face_limit(200_000);
+    }
     let cfg = parse_args();
     let listener = TcpListener::bind(&cfg.bind).unwrap_or_else(|e| {
         eprintln!("ERR: failed to bind {}: {e}", cfg.bind);

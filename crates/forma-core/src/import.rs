@@ -8,8 +8,41 @@ use smallvec::SmallVec;
 use std::collections::HashMap;
 use std::path::Path;
 
-const MAX_IMPORT_BYTES: usize = 32 * 1024 * 1024;
-const MAX_IMPORT_FACES: usize = 200_000;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// Default import face budget: 2M triangles natively (detailed scans and game assets), 200k in
+/// WASM where memory is tighter. Override with `set_face_limit` or the `FORMA_MAX_FACES` env var.
+#[cfg(not(target_arch = "wasm32"))]
+pub const DEFAULT_FACE_LIMIT: usize = 2_000_000;
+#[cfg(target_arch = "wasm32")]
+pub const DEFAULT_FACE_LIMIT: usize = 200_000;
+
+static FACE_LIMIT: AtomicUsize = AtomicUsize::new(0);
+
+/// Current per-mesh face budget for imports (and the default `Scene::max_faces_per_part`).
+pub fn face_limit() -> usize {
+    let v = FACE_LIMIT.load(Ordering::Relaxed);
+    if v != 0 {
+        return v;
+    }
+    let from_env = std::env::var("FORMA_MAX_FACES")
+        .ok()
+        .and_then(|s| s.trim().replace('_', "").parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(DEFAULT_FACE_LIMIT);
+    FACE_LIMIT.store(from_env, Ordering::Relaxed);
+    from_env
+}
+
+/// Set the process-wide face budget (e.g. from a `--max-faces` flag). `0` restores the default.
+pub fn set_face_limit(n: usize) {
+    FACE_LIMIT.store(if n == 0 { DEFAULT_FACE_LIMIT } else { n }, Ordering::Relaxed);
+}
+
+/// Byte budget that scales with the face budget: never below 32 MiB, ~120 bytes per face.
+fn max_import_bytes() -> usize {
+    (face_limit().saturating_mul(120)).max(32 * 1024 * 1024)
+}
 
 fn ensure_outward_winding_if_closed(mesh: &mut PolyMesh) {
     let inv = crate::invariants::MeshInvariants::compute(mesh);
@@ -28,8 +61,8 @@ fn weld_key(v: Vec3) -> (i64, i64, i64) {
 
 /// Import a Wavefront `.obj` mesh from bytes (supports `v`, `f`, `v/vt/vn`, negative indices, n-gons).
 pub fn read_obj_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
-    if bytes.len() > MAX_IMPORT_BYTES {
-        return Err(format!("OBJ exceeds max size ({MAX_IMPORT_BYTES} bytes)"));
+    if bytes.len() > max_import_bytes() {
+        return Err(format!("OBJ exceeds max size ({} bytes)", max_import_bytes()));
     }
     let text = std::str::from_utf8(bytes).map_err(|e| format!("OBJ invalid UTF-8: {e}"))?;
     let mut raw_verts: Vec<Vec3> = Vec::new();
@@ -52,8 +85,8 @@ pub fn read_obj_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
             }
             raw_verts.push(Vec3::new(x, y, z));
         } else if tag == "f" {
-            if mesh.faces.len() >= MAX_IMPORT_FACES {
-                return Err(format!("OBJ exceeds max face budget ({MAX_IMPORT_FACES})"));
+            if mesh.faces.len() >= face_limit() {
+                return Err(format!("OBJ exceeds max face budget ({})", face_limit()));
             }
             let mut face_verts: SmallVec<[usize; 4]> = SmallVec::new();
             for tok in parts {
@@ -99,18 +132,18 @@ pub fn read_obj_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
 
 /// Import a binary or ASCII `.stl` mesh from bytes with automatic vertex welding.
 pub fn read_stl_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
-    if bytes.len() > MAX_IMPORT_BYTES {
-        return Err(format!("STL exceeds max size ({MAX_IMPORT_BYTES} bytes)"));
+    if bytes.len() > max_import_bytes() {
+        return Err(format!("STL exceeds max size ({} bytes)", max_import_bytes()));
     }
     // Check binary STL exact length match
     if bytes.len() >= 84 {
         let n_tris = u32::from_le_bytes([bytes[80], bytes[81], bytes[82], bytes[83]]) as usize;
         // A well-formed binary STL that is only too large must say so, not fall through to the
         // ASCII parser and report a misleading "neither valid binary nor UTF-8" error.
-        if n_tris > MAX_IMPORT_FACES && 84 + n_tris * 50 == bytes.len() {
-            return Err(format!("STL exceeds max face budget ({MAX_IMPORT_FACES}); got {n_tris} triangles"));
+        if n_tris > face_limit() && 84 + n_tris * 50 == bytes.len() {
+            return Err(format!("STL exceeds max face budget ({}); got {n_tris} triangles", face_limit()));
         }
-        if n_tris > 0 && n_tris <= MAX_IMPORT_FACES && 84 + n_tris * 50 == bytes.len() {
+        if n_tris > 0 && n_tris <= face_limit() && 84 + n_tris * 50 == bytes.len() {
             let mut mesh = PolyMesh::new();
             let mut weld: HashMap<(i64, i64, i64), usize> = HashMap::with_capacity(n_tris);
             for i in 0..n_tris {
@@ -158,8 +191,8 @@ pub fn read_stl_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
             let vi = *weld.entry(weld_key(p)).or_insert_with(|| mesh.add_vert(p));
             cur.push(vi);
             if cur.len() == 3 {
-                if mesh.faces.len() >= MAX_IMPORT_FACES {
-                    return Err(format!("STL exceeds max face budget ({MAX_IMPORT_FACES})"));
+                if mesh.faces.len() >= face_limit() {
+                    return Err(format!("STL exceeds max face budget ({})", face_limit()));
                 }
                 if cur[0] != cur[1] && cur[1] != cur[2] && cur[2] != cur[0] {
                     mesh.add_face(SmallVec::from_slice(&cur), 0, Some("imported"));
@@ -274,8 +307,8 @@ pub fn read_glb_bytes_with_opts(bytes: &[u8], yup_override: Option<bool>) -> Res
     if bytes.len() < 20 {
         return Err("GLB too short".into());
     }
-    if bytes.len() > MAX_IMPORT_BYTES {
-        return Err(format!("GLB exceeds max size ({MAX_IMPORT_BYTES} bytes)"));
+    if bytes.len() > max_import_bytes() {
+        return Err(format!("GLB exceeds max size ({} bytes)", max_import_bytes()));
     }
     let magic = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
     if magic != 0x4654_6C67 {
@@ -450,7 +483,7 @@ pub fn read_glb_bytes_with_opts(bytes: &[u8], yup_override: Option<bool>) -> Res
             if pos_stride < 12 || pos_count == 0 || pos_end.is_none_or(|end| end > bin.len()) {
                 return Err("GLB POSITION buffer slice out of bounds".into());
             }
-            if pos_count > MAX_IMPORT_FACES * 3 {
+            if pos_count > face_limit() * 3 {
                 return Err(format!("GLB POSITION vertex count ({pos_count}) exceeds budget"));
             }
 
@@ -569,8 +602,8 @@ pub fn read_glb_bytes_with_opts(bytes: &[u8], yup_override: Option<bool>) -> Res
                 if iend.is_none_or(|end| end > bin.len()) {
                     return Err("GLB indices buffer out of bounds".into());
                 }
-                if count > MAX_IMPORT_FACES * 3 + 3 {
-                    return Err(format!("GLB exceeds max face budget ({MAX_IMPORT_FACES})"));
+                if count > face_limit() * 3 + 3 {
+                    return Err(format!("GLB exceeds max face budget ({})", face_limit()));
                 }
                 let mut v = Vec::with_capacity(count);
                 for i in 0..count {
@@ -592,8 +625,8 @@ pub fn read_glb_bytes_with_opts(bytes: &[u8], yup_override: Option<bool>) -> Res
             };
 
             for tri in indices.chunks_exact(3) {
-                if out.faces.len() >= MAX_IMPORT_FACES {
-                    return Err(format!("GLB exceeds max face budget ({MAX_IMPORT_FACES})"));
+                if out.faces.len() >= face_limit() {
+                    return Err(format!("GLB exceeds max face budget ({})", face_limit()));
                 }
                 if tri[0] != tri[1] && tri[1] != tri[2] && tri[2] != tri[0] {
                     let ordered = if flip_winding {

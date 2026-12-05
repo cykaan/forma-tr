@@ -85,7 +85,7 @@ impl CachedPart {
         *self.self_ix.get_or_init(|| {
             crate::boolean::check_self_intersections(
                 &self.mesh,
-                crate::boolean::SELF_INTERSECTION_BUDGET,
+                crate::boolean::self_intersection_budget_for(self.mesh.faces.len()),
             )
         })
     }
@@ -180,7 +180,7 @@ impl Scene {
             strict_manifold: false,
             allow_fs_import: true,
             fs_import_root: None,
-            max_faces_per_part: 200_000,
+            max_faces_per_part: crate::import::face_limit(),
             max_statements: 4_096,
             assets: BTreeMap::new(),
             query_notes: Vec::new(),
@@ -795,7 +795,7 @@ impl Scene {
                 });
             }
             cached_overlap = Some(overlap);
-            match crate::boolean::check_self_intersections_with_witness(&mesh, crate::boolean::SELF_INTERSECTION_BUDGET) {
+            match crate::boolean::check_self_intersections_with_witness(&mesh, crate::boolean::self_intersection_budget_for(mesh.faces.len())) {
                 (OverlapCheck::Clear, _) => {
                     cached_self_ix = Some(OverlapCheck::Clear);
                 }
@@ -944,7 +944,7 @@ impl Scene {
                 });
             }
             if let OverlapCheck::Overlap =
-                crate::boolean::check_self_intersections(&proto, crate::boolean::SELF_INTERSECTION_BUDGET)
+                crate::boolean::check_self_intersections(&proto, crate::boolean::self_intersection_budget_for(proto.faces.len()))
             {
                 return Err(SceneError::InvariantViolation {
                     part: name,

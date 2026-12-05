@@ -3665,6 +3665,15 @@ pub fn has_self_intersections(mesh: &PolyMesh) -> bool {
 /// Candidate triangle-pair visits the strict/observe self-intersection check may spend.
 pub const SELF_INTERSECTION_BUDGET: u64 = 40_000_000;
 
+/// Work budget that grows with mesh size, so dense but clean meshes (scans, sculpts) can still
+/// be verified while the cost stays linear in the face count.
+pub fn self_intersection_budget_for(n_faces: usize) -> u64 {
+    SELF_INTERSECTION_BUDGET.max((n_faces as u64).saturating_mul(SELF_INTERSECTION_WORK_PER_FACE))
+}
+
+/// Candidate pairs allowed per face by `self_intersection_budget_for`.
+pub const SELF_INTERSECTION_WORK_PER_FACE: u64 = 60;
+
 /// `has_self_intersections` with a work budget (candidate triangle pairs visited). Returns
 /// `Unverified` when the budget runs out before the mesh could be cleared.
 pub fn check_self_intersections(mesh: &PolyMesh, budget: u64) -> OverlapCheck {

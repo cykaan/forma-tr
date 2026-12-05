@@ -24,7 +24,7 @@ fn print_help() {
         "forma {VERSION} — pure-Rust headless 3D polyhedral modeling engine for AI agents\n\
          \n\
          USAGE:\n\
-           forma eval [--scene] [--out FILE] [--render PNG] [--view VIEW] [--size 512] [--draw SVG] [--unit UNIT] [--strict|--no-strict] [--no-fs] [--allow-import-dir DIR] [--critique] [--raw-box] [--json] [--dialect pipe|compact] [file|-]\n\
+           forma eval [--scene] [--out FILE] [--render PNG] [--view VIEW] [--size 512] [--draw SVG] [--unit UNIT] [--strict|--no-strict] [--max-faces N] [--no-fs] [--allow-import-dir DIR] [--critique] [--raw-box] [--json] [--dialect pipe|compact] [file|-]\n\
            forma lint [--unit UNIT] [--strict|--no-strict] [--no-fs] [--allow-import-dir DIR] [--raw-box] [--json] [--dialect pipe|compact] [file|-]\n\
            forma render [--scene] [--no-fs] [--allow-import-dir DIR] [--size 512] [--view quad|front|back|right|left|top|iso] --out preview.png [file|-]\n\
            forma draw [--scene] [--no-fs] [--allow-import-dir DIR] --out blueprint.svg [file|-]\n\
@@ -43,6 +43,7 @@ fn print_help() {
            --draw SVG            Emit 3-view orthographic blueprint SVG (combine with --scene for full assembly)\n\
            --unit, -u UNIT       Model unit: m|cm|mm|um|in|ft (default: m)\n\
            --strict/--no-strict  Enforce watertight manifold geometry (default: --strict)\n\
+           --max-faces N         Face budget per imported mesh/part (default 2000000; env FORMA_MAX_FACES)\n\
            --critique            Run deterministic craftsmanship lint & assembly contact checks\n\
            --json                Emit machine-readable JSON observation to stdout\n\
          \n\
@@ -326,6 +327,17 @@ fn main() {
                     process::exit(2);
                 }
                 render_view = args[i + 1].clone();
+                i += 2;
+            }
+            "--max-faces" => {
+                let n = args.get(i + 1).and_then(|v| v.replace('_', "").parse::<usize>().ok());
+                match n {
+                    Some(n) if n > 0 => forma_core::import::set_face_limit(n),
+                    _ => {
+                        eprintln!("ERR: --max-faces requires a positive whole number (e.g. 5000000)");
+                        process::exit(2);
+                    }
+                }
                 i += 2;
             }
             "--strict" => {
