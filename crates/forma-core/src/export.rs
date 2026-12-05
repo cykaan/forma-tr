@@ -638,6 +638,18 @@ pub fn write_scene_glb_bytes_with_options(
     unit: Unit,
     opts: crate::instancing::GlbSceneOptions,
 ) -> Result<Vec<u8>, String> {
+    write_scene_glb_bytes_staged(nodes, unit, opts, &[], &[])
+}
+
+/// Like [`write_scene_glb_bytes_with_options`], also exporting cameras (glTF `cameras`) and
+/// punctual lights (`KHR_lights_punctual`) as root nodes.
+pub fn write_scene_glb_bytes_staged(
+    nodes: &[crate::instancing::SceneExportNode<'_>],
+    unit: Unit,
+    opts: crate::instancing::GlbSceneOptions,
+    cameras: &[(&str, &crate::stage::Camera)],
+    lights: &[(&str, &crate::stage::Light)],
+) -> Result<Vec<u8>, String> {
     use crate::instancing::{
         choose_scene_pack_strategy, deduplicate_scene_nodes, partition_spatial_cells,
         ClusterPackFeatures, DedupInstance, ScenePackStrategy,
@@ -1051,6 +1063,11 @@ pub fn write_scene_glb_bytes_with_options(
     if gltf_nodes.is_empty() || root_node_indices.is_empty() {
         return Err("scene had no non-empty meshes to export".into());
     }
+    let (stage_nodes, gltf_cameras, gltf_lights) = crate::stage::gltf_stage(cameras, lights, opts.yup, k);
+    for n in stage_nodes {
+        root_node_indices.push(gltf_nodes.len());
+        gltf_nodes.push(n);
+    }
     while bin.len() % 4 != 0 { bin.push(0); }
     let tex_parts = tex_sink.finish(&mut bin, bviews.len());
     if let Some((views, _, _, _)) = &tex_parts {
@@ -1069,6 +1086,13 @@ pub fn write_scene_glb_bytes_with_options(
     });
     if !gltf_materials.is_empty() {
         root["materials"] = serde_json::json!(gltf_materials);
+    }
+    if !gltf_cameras.is_empty() {
+        root["cameras"] = serde_json::json!(gltf_cameras);
+    }
+    if !gltf_lights.is_empty() {
+        used_extensions.insert("KHR_lights_punctual");
+        root["extensions"] = serde_json::json!({"KHR_lights_punctual": {"lights": gltf_lights}});
     }
     if let Some((_, images, textures, samplers)) = tex_parts {
         root["images"] = images;
