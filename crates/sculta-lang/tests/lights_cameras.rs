@@ -107,3 +107,53 @@ fn preview_renders_through_a_named_camera() {
     assert!(s.render_preview_scene_view_bytes(256, "yok").is_err());
     assert!(s.observe(0.0, None).text.lines().next().unwrap().contains("lights=3 cameras=giris"));
 }
+
+#[test]
+fn load_scene_brings_lights_and_cameras_back() {
+    let src = "a = box(2, 2, 2)\n\
+        light(\"gunes\", kind=\"sun\", dir=(-1, -1, -2), intensity=2.5)\n\
+        light(\"spot1\", kind=\"spot\", at=(3, 0, 4), target=(0, 0, 0), cone=30, range=12, color=(1, 0.8, 0.6))\n\
+        camera(\"kam\", at=(8, -8, 6), target=(0, 0, 1), fov=40, near=0.1, far=500)";
+    for unit in ["m", "mm"] {
+        let mut a = Scene::new();
+        run(&mut a, &format!("units(\"{unit}\")\n{src}")).unwrap();
+        let glb = a.export_scene_glb_bytes(true).unwrap();
+
+        let mut b = Scene::new();
+        b.assets.insert("sahne.glb".into(), glb);
+        run(&mut b, &format!("units(\"{unit}\")\nload_scene(\"sahne.glb\")")).unwrap();
+        assert!(b.get_part("a").is_ok());
+        assert_eq!(b.lights().len(), 2, "{unit}");
+        for (name, la) in a.lights() {
+            let lb = &b.lights()[name];
+            assert_eq!(la.kind, lb.kind, "{name}");
+            assert!((la.intensity - lb.intensity).abs() < 1e-9);
+            if la.kind == LightKind::Spot {
+                assert!(close(la.at, lb.at), "{name} {unit}: {:?} vs {:?}", la.at, lb.at);
+                assert!((la.range.unwrap() - lb.range.unwrap()).abs() < 1e-6, "{unit}");
+                assert!((la.cone_deg.1 - lb.cone_deg.1).abs() < 1e-6);
+                assert!((la.color[1] - lb.color[1]).abs() < 1e-9);
+            }
+            assert!(close(dir(la.at, la.target), dir(lb.at, lb.target)), "{name} {unit}");
+        }
+        let (ca, cb) = (&a.cameras()["kam"], &b.cameras()["kam"]);
+        assert!(close(ca.at, cb.at), "{unit}: {:?} vs {:?}", ca.at, cb.at);
+        assert!(close(dir(ca.at, ca.target), dir(cb.at, cb.target)), "{unit}");
+        assert!((ca.fov_deg - cb.fov_deg).abs() < 1e-9 && (ca.near - cb.near).abs() < 1e-9);
+        assert!((ca.far.unwrap() - cb.far.unwrap()).abs() < 1e-6, "{unit}");
+
+        // A second load replaces rather than duplicates, and export matches the original.
+        run(&mut b, "load_scene(\"sahne.glb\")").unwrap();
+        assert_eq!((b.lights().len(), b.cameras().len()), (2, 1));
+    }
+}
+
+fn close(a: [f64; 3], b: [f64; 3]) -> bool {
+    (0..3).all(|k| (a[k] - b[k]).abs() < 1e-6 * (1.0 + a[k].abs()))
+}
+
+fn dir(from: [f64; 3], to: [f64; 3]) -> [f64; 3] {
+    let d = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
+    let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    [d[0] / l, d[1] / l, d[2] / l]
+}

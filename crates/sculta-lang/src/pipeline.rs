@@ -3367,6 +3367,8 @@ impl<'a> Parser<'a> {
                     sculta_core::import::union_glb_parts(parts)
                         .map_err(|e| format!("{ctx}: {e}"))?
                 } else {
+                    // Forma-TR: lights and cameras saved in the file come back too.
+                    let stage = self.scene.load_glb_stage(path, yup).map_err(|e| format!("{ctx}: {e}"))?;
                     let tx = self.scene.begin_transaction();
                     for (part, group, mesh) in parts {
                         // Keep the file's parent nodes as the part's group path, so export rebuilds them.
@@ -3381,6 +3383,18 @@ impl<'a> Parser<'a> {
                             return Err(self.map_scene_err(&ctx, err));
                         }
                         self.vars.remove(&part);
+                    }
+                    for (n, light) in stage.lights {
+                        if let Err(err) = self.scene.set_light(&n, light) {
+                            self.scene.abort_transaction(tx);
+                            return Err(format!("{ctx}: {err}"));
+                        }
+                    }
+                    for (n, cam) in stage.cameras {
+                        if let Err(err) = self.scene.set_camera(&n, cam) {
+                            self.scene.abort_transaction(tx);
+                            return Err(format!("{ctx}: {err}"));
+                        }
                     }
                     return Ok(Val::Bool(true));
                 }
