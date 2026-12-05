@@ -7,7 +7,7 @@
 > - Listeler üzerinde döngü: `[e for p in noktalar]`
 > - Koşul ifadesi: `a if koşul else b`, karşılaştırmalar (`<` `<=` `>` `>=` `==` `!=`) ve `and` / `or` / `not`
 > - Tohumlu rastgelelik: `rand(i, seed=7)`. Aynı tohum her zaman aynı sonucu verir.
-> - Düzeltme: 200.000'den fazla üçgenli STL dosyaları artık "dosya bozuk" yerine "model çok büyük" hatası veriyor.
+> - Büyük modeller: 200.000 yerine 2.000.000 üçgene kadar model açılabiliyor (ayarlanabilir: `--max-faces`). Sınırı aşan dosyalar "dosya bozuk" yerine "model çok büyük" hatası veriyor.
 >
 > Orijinal belgeler aşağıda değiştirilmeden duruyor.
 
