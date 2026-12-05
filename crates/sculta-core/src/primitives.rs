@@ -1422,7 +1422,8 @@ pub fn make_sweep(
 }
 
 /// Watertight 3D extruded block-stroke typography centered in XY, resting on z in [0, depth].
-/// Supports A-Z, 0-9, '-', '.', '_', ':' and spaces for embossed/debossed CAD labels.
+/// Supports A-Z, 0-9, Turkish letters (Ç Ğ İ I Ö Ş Ü and Â Î Û, either case), '-', '.', '_', ':'
+/// and spaces for embossed/debossed CAD labels. Marks sit outside the cap height, like real type.
 pub fn make_text_3d(text: &str, height: f64, depth: f64, op_id: u32) -> Result<PolyMesh, String> {
     if text.trim().is_empty() {
         return Err("text3d requires non-empty text".into());
@@ -1480,11 +1481,38 @@ pub fn make_text_3d(text: &str, height: f64, depth: f64, op_id: u32) -> Result<P
     };
 
     let chars: Vec<char> = text.chars().collect();
+    // Turkish letters are drawn as a base glyph plus a mark: up to two rows above the cap height
+    // (one blank row apart) or two rows below the baseline. Lowercase follows Turkish casing
+    // (i -> İ, ı -> I) when the text contains any Turkish-specific letter; otherwise ASCII 'i'
+    // keeps mapping to dotless 'I' as before.
+    let turkish = chars.iter().any(|c| "çğıöşüÇĞİÖŞÜ".contains(*c));
+    let split = |ch: char| -> (char, [u8; 2], [u8; 2]) {
+        const NONE: [u8; 2] = [0, 0];
+        const DOTS: [u8; 2] = [0, 0b01010];
+        const DOT: [u8; 2] = [0, 0b00100];
+        const BREVE: [u8; 2] = [0b10001, 0b01110];
+        const CIRCUMFLEX: [u8; 2] = [0b00100, 0b01010];
+        const CEDILLA: [u8; 2] = [0b00100, 0b01000];
+        match ch {
+            'Ç' | 'ç' => ('C', NONE, CEDILLA),
+            'Ş' | 'ş' => ('S', NONE, CEDILLA),
+            'Ğ' | 'ğ' => ('G', BREVE, NONE),
+            'Ö' | 'ö' => ('O', DOTS, NONE),
+            'Ü' | 'ü' => ('U', DOTS, NONE),
+            'İ' => ('I', DOT, NONE),
+            'i' if turkish => ('I', DOT, NONE),
+            'ı' => ('I', NONE, NONE),
+            'Â' | 'â' => ('A', CIRCUMFLEX, NONE),
+            'Î' | 'î' => ('I', CIRCUMFLEX, NONE),
+            'Û' | 'û' => ('U', CIRCUMFLEX, NONE),
+            c => (c, NONE, NONE),
+        }
+    };
     // A character outside the built-in 5x7 font would render as a blank cell: refuse it by name
     // instead of silently dropping part of the text.
     let mut unsupported: Vec<char> = Vec::new();
     for &ch in &chars {
-        if ch != ' ' && glyph(ch) == [0; 7] && !unsupported.contains(&ch) {
+        if ch != ' ' && glyph(split(ch).0) == [0; 7] && !unsupported.contains(&ch) {
             unsupported.push(ch);
         }
     }
@@ -1500,7 +1528,7 @@ pub fn make_text_3d(text: &str, height: f64, depth: f64, op_id: u32) -> Result<P
             })
             .collect();
         return Err(format!(
-            "text3d: unsupported character(s) {} (the built-in font has A-Z, 0-9, space and - . _ : only)",
+            "text3d: unsupported character(s) {} (the built-in font has A-Z, 0-9, Ç Ğ İ I Ö Ş Ü Â Î Û, space and - . _ : only)",
             list.join(" ")
         ));
     }
@@ -1515,9 +1543,16 @@ pub fn make_text_3d(text: &str, height: f64, depth: f64, op_id: u32) -> Result<P
     let mut out = PolyMesh::new();
     let gap = cell * 0.04;
     for (ci, &ch) in chars.iter().enumerate() {
-        let rows = glyph(ch);
+        let (base, above, below) = split(ch);
+        let body = glyph(base);
+        // Row index: 0..=6 is the 5x7 body (0 = top); -3/-2 are marks above (row -1 stays blank),
+        // 7/8 are marks below the baseline.
+        let rows = [(-3i32, above[0]), (-2, above[1])]
+            .into_iter()
+            .chain(body.iter().enumerate().map(|(r, &b)| (r as i32, b)))
+            .chain([(7, below[0]), (8, below[1])]);
         let gx = x_off + (ci as f64) * pitch_x;
-        for (ry, &bits) in rows.iter().enumerate() {
+        for (ry, bits) in rows {
             let mut col = 0usize;
             while col < 5 {
                 if (bits >> (4 - col)) & 1 == 0 {
