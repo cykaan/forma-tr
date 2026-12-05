@@ -369,6 +369,26 @@ impl Scene {
         Ok(canon_file)
     }
 
+    /// Lights and cameras stored in a GLB, in the current scene's unit.
+    pub fn load_glb_stage(&self, path_or_key: &str, yup: Option<bool>) -> Result<crate::import::GlbStage, String> {
+        let bytes = self.read_asset_bytes(path_or_key, crate::import::max_import_bytes())?;
+        let mut stage = crate::import::read_glb_stage(&bytes, yup)?;
+        let s = 1.0 / self.unit.meters_per_unit();
+        let sc = |p: [f64; 3]| [p[0] * s, p[1] * s, p[2] * s];
+        for (_, l) in &mut stage.lights {
+            l.at = sc(l.at);
+            l.target = sc(l.target);
+            l.range = l.range.map(|r| r * s);
+        }
+        for (_, c) in &mut stage.cameras {
+            c.at = sc(c.at);
+            c.target = sc(c.target);
+            c.near *= s;
+            c.far = c.far.map(|f| f * s);
+        }
+        Ok(stage)
+    }
+
     /// Read a GLB as named, static CAD parts. Positions use the current scene's unit.
     pub fn load_glb_parts(&self, path_or_key: &str, yup: Option<bool>) -> Result<Vec<(String, PolyMesh)>, String> {
         let mut parts = if let Some(bytes) = self.assets.get(path_or_key) {

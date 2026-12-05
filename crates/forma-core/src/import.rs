@@ -40,7 +40,7 @@ pub fn set_face_limit(n: usize) {
 }
 
 /// Byte budget that scales with the face budget: never below 32 MiB, ~120 bytes per face.
-fn max_import_bytes() -> usize {
+pub(crate) fn max_import_bytes() -> usize {
     (face_limit().saturating_mul(120)).max(32 * 1024 * 1024)
 }
 
@@ -830,6 +830,123 @@ fn read_glb_geometry(
 }
 
 /// Load the active scene as named CAD parts from a binary glTF file.
+/// Lights and cameras of a `.glb` in Forma's axes (Z-up unless the file says otherwise), in the
+/// file's metres. Forma-TR writes them with `light(...)` / `camera(...)`; this reads them back so a
+/// `load_scene` round trip keeps the stage.
+#[derive(Debug, Default)]
+pub struct GlbStage {
+    pub lights: Vec<(String, crate::stage::Light)>,
+    pub cameras: Vec<(String, crate::stage::Camera)>,
+}
+
+pub fn read_glb_stage(bytes: &[u8], yup_override: Option<bool>) -> Result<GlbStage, String> {
+    use crate::stage::{Camera, Light, LightKind};
+    if bytes.len() < 20 || &bytes[0..4] != b"glTF" {
+        return Err("not a GLB file".into());
+    }
+    let jlen = u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]) as usize;
+    let jend = 20usize.checked_add(jlen).filter(|&e| e <= bytes.len()).ok_or("GLB JSON chunk out of bounds")?;
+    let gltf: Value = serde_json::from_slice(&bytes[20..jend]).map_err(|e| format!("GLB JSON parse: {e}"))?;
+    let convert_yup = yup_override
+        .or_else(|| gltf.get("asset").and_then(|a| a.get("extras")).and_then(|e| e.get("forma_yup")).and_then(Value::as_bool))
+        .unwrap_or(true);
+    let to_forma = |p: Vec3| if convert_yup { [p.x, -p.z, p.y] } else { [p.x, p.y, p.z] };
+    let Some(nodes) = gltf.get("nodes").and_then(Value::as_array) else {
+        return Ok(GlbStage::default());
+    };
+    let cams = gltf.get("cameras").and_then(Value::as_array);
+    let lights = gltf
+        .get("extensions")
+        .and_then(|e| e.get("KHR_lights_punctual"))
+        .and_then(|e| e.get("lights"))
+        .and_then(Value::as_array);
+    // Roots of the active scene (or every parentless node).
+    let mut is_child = vec![false; nodes.len()];
+    for n in nodes {
+        for c in n.get("children").and_then(Value::as_array).into_iter().flatten() {
+            if let Some(c) = c.as_u64().map(|c| c as usize).filter(|&c| c < nodes.len()) {
+                is_child[c] = true;
+            }
+        }
+    }
+    let scene = gltf.get("scene").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let roots: Vec<usize> = gltf
+        .get("scenes")
+        .and_then(Value::as_array)
+        .and_then(|s| s.get(scene))
+        .and_then(|s| s.get("nodes"))
+        .and_then(Value::as_array)
+        .map(|r| r.iter().filter_map(Value::as_u64).map(|i| i as usize).filter(|&i| i < nodes.len()).collect())
+        .unwrap_or_else(|| (0..nodes.len()).filter(|&i| !is_child[i]).collect());
+    let f = |v: Option<&Value>, d: f64| v.and_then(Value::as_f64).filter(|x| x.is_finite()).unwrap_or(d);
+    let mut out = GlbStage::default();
+    let mut seen = HashSet::new();
+    let mut stack: Vec<(usize, [[f64; 4]; 4], usize)> = roots.into_iter().map(|r| (r, mat4_identity(), 0)).collect();
+    while let Some((ni, parent, depth)) = stack.pop() {
+        if depth > 64 || !seen.insert(ni) {
+            continue;
+        }
+        let node = &nodes[ni];
+        let world = mat4_mul(&parent, &node_local_matrix(node));
+        let at = mat4_transform_pt(&world, Vec3::new(0.0, 0.0, 0.0));
+        let ahead = mat4_transform_pt(&world, Vec3::new(0.0, 0.0, -1.0)) - at;
+        let len = ahead.len();
+        let fwd = if len > 1e-12 && len.is_finite() { ahead * (1.0 / len) } else { Vec3::new(0.0, 0.0, -1.0) };
+        let name = |kind: &str| node.get("name").and_then(Value::as_str).map(String::from).unwrap_or_else(|| format!("{kind}_{ni}"));
+        let (at_f, tg_f) = (to_forma(at), to_forma(at + fwd * 10.0));
+        if let Some(c) = node.get("camera").and_then(Value::as_u64).and_then(|c| cams?.get(c as usize)) {
+            let p = c.get("perspective");
+            let fov = f(p.and_then(|p| p.get("yfov")), 50f64.to_radians()).to_degrees().clamp(1.0, 179.0);
+            let near = f(p.and_then(|p| p.get("znear")), 0.05).max(1e-6);
+            let far = p.and_then(|p| p.get("zfar")).and_then(Value::as_f64).filter(|z| z.is_finite() && *z > near);
+            out.cameras.push((name("camera"), Camera { at: at_f, target: tg_f, fov_deg: fov, near, far }));
+        }
+        let light_ix = node
+            .get("extensions")
+            .and_then(|e| e.get("KHR_lights_punctual"))
+            .and_then(|e| e.get("light"))
+            .and_then(Value::as_u64);
+        if let Some(l) = light_ix.and_then(|l| lights?.get(l as usize)) {
+            let kind = match l.get("type").and_then(Value::as_str) {
+                Some("directional") => LightKind::Sun,
+                Some("spot") => LightKind::Spot,
+                _ => LightKind::Point,
+            };
+            let mut color = [1.0; 3];
+            if let Some(c) = l.get("color").and_then(Value::as_array) {
+                for (k, v) in c.iter().take(3).enumerate() {
+                    color[k] = v.as_f64().filter(|x| x.is_finite()).unwrap_or(1.0).clamp(0.0, 1.0);
+                }
+            }
+            let spot = l.get("spot");
+            let cone = (
+                f(spot.and_then(|s| s.get("innerConeAngle")), 0.0).to_degrees(),
+                f(spot.and_then(|s| s.get("outerConeAngle")), std::f64::consts::FRAC_PI_4).to_degrees(),
+            );
+            out.lights.push((
+                name("light"),
+                Light {
+                    kind,
+                    at: at_f,
+                    target: tg_f,
+                    color,
+                    intensity: f(l.get("intensity"), 1.0).max(0.0),
+                    range: l.get("range").and_then(Value::as_f64).filter(|r| r.is_finite() && *r > 0.0),
+                    cone_deg: cone,
+                },
+            ));
+        }
+        for c in node.get("children").and_then(Value::as_array).into_iter().flatten() {
+            if let Some(c) = c.as_u64().map(|c| c as usize).filter(|&c| c < nodes.len()) {
+                stack.push((c, world, depth + 1));
+            }
+        }
+    }
+    out.lights.sort_by(|a, b| a.0.cmp(&b.0));
+    out.cameras.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
+}
+
 /// Drop the reserved default material slot (#187) when every face has a real material.
 fn drop_unused_default_slot(out: &mut PolyMesh) {
     if !out.materials.is_empty() && out.faces.iter().all(|f| f.mat_id != 0) {
