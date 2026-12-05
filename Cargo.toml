@@ -49,6 +49,15 @@ wildcard_imports = "warn"
 dbg_macro = "warn"
 todo = "warn"
 
+# Size-first release build (CONTRIBUTING: keep core small). Measured on the CLI:
+# 3.71 MB -> 2.33 MB, ~5% slower on boolean-heavy scripts. `panic` stays "unwind" because
+# forma-mcp and forma-server recover from kernel panics with catch_unwind.
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+strip = true
+
 [profile.wasm-release]
 inherits = "release"
 opt-level = "z"
