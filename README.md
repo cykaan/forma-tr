@@ -10,6 +10,7 @@
 > - Liste elemanı ve matematik: `liste[0]`, `liste[-1]`, `len`, `min`, `max`, `floor`, `ceil`, `round`, `pow`, `clamp`
 > - Resim dokusu: `mat("tuğla", texture="tugla.png", texture_scale=2)`. PNG/JPEG resim .glb dosyasına gömülür.
 > - Işık ve kamera: `light("güneş", type="sun")`, `light("lamba", type="point", at=…)`, `camera("giris", at=…, target=…)`. .glb dosyasına standart glTF ışık ve kamerası olarak yazılır.
+> - Düzeltme: delikli zemin planları (örneğin avlulu binalar) artık her durumda su geçirmez çıkıyor (orijinaldeki #184 hatası).
 > - Büyük modeller: 200.000 yerine 2.000.000 üçgene kadar model açılabiliyor (ayarlanabilir: `--max-faces`). Sınırı aşan dosyalar "dosya bozuk" yerine "model çok büyük" hatası veriyor.
 >
 > Orijinal belgeler aşağıda değiştirilmeden duruyor.
