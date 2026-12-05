@@ -101,7 +101,7 @@ impl CachedPart {
         *self.self_ix.get_or_init(|| {
             crate::boolean::check_self_intersections(
                 &self.mesh,
-                crate::boolean::SELF_INTERSECTION_BUDGET,
+                crate::boolean::self_intersection_budget_for(self.mesh.faces.len()),
             )
         })
     }
@@ -252,7 +252,7 @@ impl Scene {
             allow_fs_import: true,
             fs_import_root: None,
             fs_import_roots: None,
-            max_faces_per_part: 200_000,
+            max_faces_per_part: crate::import::face_limit(),
             max_statements: 4_096,
             assets: BTreeMap::new(),
             query_notes: Vec::new(),
@@ -1292,7 +1292,7 @@ impl Scene {
         }
         match crate::boolean::check_self_intersections_with_witness(
             mesh,
-            crate::boolean::SELF_INTERSECTION_BUDGET,
+            crate::boolean::self_intersection_budget_for(mesh.faces.len()),
         ) {
             (OverlapCheck::Clear, _) => Ok((Some(overlap), Some(OverlapCheck::Clear))),
             (OverlapCheck::Overlap, witness) => {
@@ -2387,7 +2387,7 @@ impl Scene {
                         });
                     } else if crate::boolean::check_self_intersections(
                         &first.mesh,
-                        crate::boolean::SELF_INTERSECTION_BUDGET,
+                        crate::boolean::self_intersection_budget_for(first.mesh.faces.len()),
                     ) == OverlapCheck::Overlap
                     {
                         findings.push(LintFinding {
