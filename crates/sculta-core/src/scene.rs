@@ -148,6 +148,8 @@ struct SceneSnapshot {
     op_counter: u32,
     unit: Unit,
     export_settings: ExportSettings,
+    lights: BTreeMap<String, crate::stage::Light>,
+    cameras: BTreeMap<String, crate::stage::Camera>,
     /// Monotonic checkpoint save order (0 for undo/tx snapshots; >0 for saved checkpoints).
     saved_seq: u64,
 }
@@ -192,6 +194,8 @@ pub struct Scene {
     /// Live part names in assignment order, newest last.
     part_order: Vec<String>,
     history: Box<SceneHistory>,
+    lights: BTreeMap<String, crate::stage::Light>,
+    cameras: BTreeMap<String, crate::stage::Camera>,
     op_counter: u32,
     revision: u64,
     last_rendered_rev: u64,
@@ -241,6 +245,8 @@ impl Scene {
             consumed_operands: BTreeSet::new(),
             part_order: Vec::new(),
             history: Box::new(SceneHistory::default()),
+            lights: BTreeMap::new(),
+            cameras: BTreeMap::new(),
             op_counter: 0,
             revision: 0,
             last_rendered_rev: u64::MAX,
@@ -638,7 +644,7 @@ impl Scene {
         view: &str,
     ) -> Result<(), SceneError> {
         let mesh = self.merged_mesh(part_opt)?;
-        crate::render::render_view_png(&mesh, path, size, view).map_err(SceneError::OpFailed)
+        self.write_view_png(&mesh, path, size, view)
     }
 
     /// Render a 2x2 studio quad preview PNG of ALL named parts in the scene combined.
@@ -655,7 +661,7 @@ impl Scene {
         view: &str,
     ) -> Result<(), SceneError> {
         let mesh = self.merged_scene_mesh()?;
-        crate::render::render_view_png(&mesh, path, size, view).map_err(SceneError::OpFailed)
+        self.write_view_png(&mesh, path, size, view)
     }
 
     /// Render a named view (`quad|front|back|right|left|top|iso`) of a single part (or last modified part) to PNG bytes.
@@ -666,7 +672,7 @@ impl Scene {
         view: &str,
     ) -> Result<Vec<u8>, SceneError> {
         let mesh = self.merged_mesh(part_opt)?;
-        crate::render::render_view_png_bytes(&mesh, size, view).map_err(SceneError::OpFailed)
+        self.view_png_bytes(&mesh, size, view)
     }
 
     /// Render a 2x2 studio quad preview PNG of ALL named parts in the scene directly to in-memory bytes.
@@ -682,7 +688,24 @@ impl Scene {
         view: &str,
     ) -> Result<Vec<u8>, SceneError> {
         let mesh = self.merged_scene_mesh()?;
-        crate::render::render_view_png_bytes(&mesh, size, view).map_err(SceneError::OpFailed)
+        self.view_png_bytes(&mesh, size, view)
+    }
+
+    /// A built-in view name, or the name of a scene camera (rendered along its line of sight).
+    fn view_png_bytes(&self, mesh: &PolyMesh, size: usize, view: &str) -> Result<Vec<u8>, SceneError> {
+        if let Some(cam) = self.cameras.get(view) {
+            let dir = Vec3::new(cam.target[0] - cam.at[0], cam.target[1] - cam.at[1], cam.target[2] - cam.at[2]);
+            return crate::render::render_dir_png_bytes(mesh, size, dir, view).map_err(SceneError::OpFailed);
+        }
+        crate::render::render_view_png_bytes(mesh, size, view).map_err(SceneError::OpFailed)
+    }
+
+    fn write_view_png(&self, mesh: &PolyMesh, path: &Path, size: usize, view: &str) -> Result<(), SceneError> {
+        if self.cameras.contains_key(view) {
+            let bytes = self.view_png_bytes(mesh, size, view)?;
+            return std::fs::write(path, bytes).map_err(|e| SceneError::OpFailed(format!("cannot write '{}': {e}", path.display())));
+        }
+        crate::render::render_view_png(mesh, path, size, view).map_err(SceneError::OpFailed)
     }
 
     pub fn export_blueprint_svg(
@@ -785,6 +808,50 @@ impl Scene {
 
     /// Export ALL named scene parts and lightweight instances as a hierarchical glTF 2.0 `.glb`
     /// with automatic O(V) structural/geometric deduplication.
+    /// Add or replace a named light. Names are shared with parts, instances and cameras.
+    pub fn set_light(&mut self, name: &str, light: crate::stage::Light) -> Result<(), SceneError> {
+        self.check_stage_name(name, "light")?;
+        self.cameras.remove(name);
+        self.lights.insert(name.to_string(), light);
+        self.revision += 1;
+        Ok(())
+    }
+
+    /// Add or replace a named camera. Names are shared with parts, instances and lights.
+    pub fn set_camera(&mut self, name: &str, camera: crate::stage::Camera) -> Result<(), SceneError> {
+        self.check_stage_name(name, "camera")?;
+        self.lights.remove(name);
+        self.cameras.insert(name.to_string(), camera);
+        self.revision += 1;
+        Ok(())
+    }
+
+    fn check_stage_name(&self, name: &str, what: &str) -> Result<(), SceneError> {
+        if self.parts.contains_key(name) || self.instances.contains_key(name) {
+            return Err(SceneError::OpFailed(format!(
+                "{what} name '{name}' is already used by a part; pick another name"
+            )));
+        }
+        Ok(())
+    }
+
+    pub fn lights(&self) -> &BTreeMap<String, crate::stage::Light> {
+        &self.lights
+    }
+
+    pub fn cameras(&self) -> &BTreeMap<String, crate::stage::Camera> {
+        &self.cameras
+    }
+
+    /// Remove a light or camera by name; returns whether one existed.
+    pub fn remove_stage_object(&mut self, name: &str) -> bool {
+        let removed = self.lights.remove(name).is_some() | self.cameras.remove(name).is_some();
+        if removed {
+            self.revision += 1;
+        }
+        removed
+    }
+
     pub fn export_scene_glb_bytes(&self, yup: bool) -> Result<Vec<u8>, SceneError> {
         let opts = GlbSceneOptions {
             yup,
@@ -840,7 +907,9 @@ impl Scene {
         {
             opts.deduplicate = false;
         }
-        let glb = crate::export::write_scene_glb_bytes_with_options(&nodes, self.unit, opts)
+        let cams: Vec<(&str, &crate::stage::Camera)> = self.cameras.iter().map(|(n, c)| (n.as_str(), c)).collect();
+        let lights: Vec<(&str, &crate::stage::Light)> = self.lights.iter().map(|(n, l)| (n.as_str(), l)).collect();
+        let glb = crate::export::write_scene_glb_bytes_staged(&nodes, self.unit, opts, &cams, &lights)
             .map_err(SceneError::OpFailed)?;
         let extras: Vec<(&str, serde_json::Value)> = self
             .parts
@@ -1069,6 +1138,8 @@ impl Scene {
             op_counter: self.op_counter,
             unit: self.unit,
             export_settings: self.export_settings,
+            lights: self.lights.clone(),
+            cameras: self.cameras.clone(),
             saved_seq: 0,
         }
     }
@@ -1084,6 +1155,8 @@ impl Scene {
         self.op_counter = snap.op_counter;
         self.unit = snap.unit;
         self.export_settings = snap.export_settings;
+        self.lights = snap.lights;
+        self.cameras = snap.cameras;
     }
 
     /// Execute `f` inside an isolated transaction: commits on `Ok`, rolls back completely on `Err`.
@@ -1383,6 +1456,11 @@ impl Scene {
                 "part '{name}' has {} faces, exceeding safety budget ({})",
                 mesh.faces.len(),
                 self.max_faces_per_part
+            )));
+        }
+        if self.lights.contains_key(&name) || self.cameras.contains_key(&name) {
+            return Err(SceneError::OpFailed(format!(
+                "'{name}' is already a light or camera; pick another name or del(\"{name}\") first"
             )));
         }
         let mut certs_stamped = known_certs.is_none();
@@ -2243,6 +2321,14 @@ impl Scene {
         } else {
             format!(" insts={}", self.total_instance_count())
         };
+        let mut inst_suffix = inst_suffix;
+        if !self.lights.is_empty() {
+            inst_suffix.push_str(&format!(" lights={}", self.lights.len()));
+        }
+        if !self.cameras.is_empty() {
+            let names: Vec<&str> = self.cameras.keys().map(String::as_str).collect();
+            inst_suffix.push_str(&format!(" cameras={}", names.join(",")));
+        }
         lines[0] = if self.unit == Unit::default() {
             format!(
                 "{status} [{elapsed_ms:.2}ms] parts={}{inst_suffix}",

@@ -52,7 +52,7 @@ fn print_help() {
                                  (default without --scene exports ONLY the last-modified part)\n\
            --out, -o FILE        Write a mesh or PNG. Repeat or separate paths with commas for eval and lint.\n\
            --render PNG          Render studio preview PNG (combine with --scene for full assembly)\n\
-           --view VIEW           Preview angle: quad|front|back|right|left|top|iso (default: quad)\n\
+           --view VIEW           Preview angle: quad|front|back|right|left|top|iso or a camera() name (default: quad)\n\
            --size PX             Preview PNG size in pixels (default: 512)\n\
            --camera FILE         Render one JSON camera frame (eye, target, up, width, height,\n\
                                  and ortho_height or fov_y_degrees)\n\

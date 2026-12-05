@@ -164,7 +164,7 @@ pub const SPEC_PIPE_GBNF: &str = include_str!("../../../grammar/sculta_pipe.gbnf
 /// Concise reference for Sculta-Pipe (~485 o200k tokens).
 /// Keeps core MCP tool schemas strictly under 800 tokens; advanced topics load on demand via `spec_topic`.
 pub const SPEC_PIPE: &str = r#"Sculta-Pipe (Z-up, watertight, default m; scalars persist):
-name = expr | op (multi-line |; _tmp local; del("name"); def f(a=1)=expr; [e for i in range(n)|list] (a mesh list pipes as its union; add/cut/union([..])); a if c else b (< <= > >= == != and or not); math +-*/ sqrt sin cos tan asin acos atan atan2 abs pi len; xs[i] (xs[-1] last); last exports; pass --scene (CLI) or scene=true (MCP) to export/render ALL parts).
+name = expr | op (multi-line |; _tmp local; del("name"); light("n",type=sun|point|spot,at=,target=) camera("n",at=,target=,fov=) (topic scene); def f(a=1)=expr; [e for i in range(n)|list] (a mesh list pipes as its union; add/cut/union([..])); a if c else b (< <= > >= == != and or not); math +-*/ sqrt sin cos tan asin acos atan atan2 abs pi len; xs[i] (xs[-1] last); last exports; pass --scene (CLI) or scene=true (MCP) to export/render ALL parts).
 Prims (at=(x,y,z)|[...], z0=Z, rot=(rx,ry,rz)):
 box(sx,sy,sz) cyl(r,h,segs=32,axis=z) [6:k*60deg] cone(r0,r1,h,segs=32) sphere(r,segs=32,rings=) torus(R,r,segs=32,rings=) pipe(ro,ri,h)
 revolve([(r,z),...],segs=32) extrude2d([(x,y),...],z0,z1,holes=) loft([(z,[(x,y),...]),...],t=0) sheet([[(x,y,z),...],...],t=0.02,closed=false) gear(z,m=,h=,bore=)
@@ -242,7 +242,8 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
              - Automatic O(V) GLB deduplication also collapses identical/translated/rotated/scaled parts into 1 shared glTF mesh automatically.\n\
              - Engine-ready GLB nodes: bare `pivot(\"base\"|\"center\"|\"origin\")` sets every node's origin (geometry is stored relative to it; world placement unchanged); per part `| pivot(\"base\")` or a hinge point `| pivot((x,y,z))` (set last). A scene that uses pivots keeps one mesh per part (no deduplication).\n\
              - Pass `scene: true` to MCP `export` (or `--scene` in `sculta eval` / `sculta render` / `sculta draw`) to export ALL named parts & instances together (`.glb`/`.blend` hierarchy, `.obj` `o <name>` groups, multi-`<object>` `.3mf`, multi-solid `.step`, combined `.stl`, and full-scene `.png`/`.svg` previews). Without `--scene`, only the last-modified part exports.\n\
-             - Prefix temporary/helper meshes with `_` (e.g. `_bar = ...`) so they stay local and do not appear in `scene.parts` or `scene: true` exports; remove an existing named part or instance set with `del(\"name\")`."
+             - Prefix temporary/helper meshes with `_` (e.g. `_bar = ...`) so they stay local and do not appear in `scene.parts` or `scene: true` exports; remove an existing named part or instance set with `del(\"name\")`.\n\
+             - Lights & cameras (exported in `--scene` `.glb` as `KHR_lights_punctual` / glTF cameras; `del(\"name\")` removes): `light(\"sun\", type=\"sun\", dir=(-1,1,-2), intensity=3)`, `light(\"lamp\", type=\"point\"|\"spot\", at=(x,y,z), target=(x,y,z), color=(r,g,b), intensity=20, range=, cone=(inner, outer))`, `camera(\"cam\", at=(x,y,z), target=(x,y,z), fov=50, near=0.05, far=)`."
         ),
         other => Err(format!("unknown spec topic '{other}' (valid: deform, curves, uv, remesh, scene)")),
     }

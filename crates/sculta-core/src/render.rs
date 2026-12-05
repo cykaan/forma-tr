@@ -1309,6 +1309,19 @@ pub fn render_view_png_bytes(mesh: &PolyMesh, size: usize, view: &str) -> Result
     }
 }
 
+/// Render looking along `dir` (e.g. a scene camera's `target - at`), auto-framed and orthographic.
+pub fn render_dir_png_bytes(mesh: &PolyMesh, size: usize, dir: Vec3, label: &str) -> Result<Vec<u8>, String> {
+    let size = size.clamp(128, 2048);
+    let d = dir.normalized();
+    if !(d.x.is_finite() && d.y.is_finite() && d.z.is_finite()) {
+        return Err("camera direction is degenerate".into());
+    }
+    // Straight up/down views keep +Y as screen-up so the basis stays defined.
+    let up = if d.z.abs() > 0.99 { Vec3::Y } else { Vec3::Z };
+    let label = label.to_uppercase();
+    render_views_to_png(mesh, size, &[(label.as_str(), OrthoCam::from_dir(d, up), (0, 0, size as i32, size as i32))], false)
+}
+
 /// Render a named view (`quad`, `front`, `back`, `right`, `left`, `top`, `iso`) to a PNG file.
 pub fn render_view_png(mesh: &PolyMesh, path: &Path, size: usize, view: &str) -> Result<(), String> {
     let bytes = render_view_png_bytes(mesh, size, view)?;

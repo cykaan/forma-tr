@@ -621,6 +621,7 @@ fn max_call_positional(name: &str) -> Option<usize> {
         "clearance" | "section" => 2,
         "features" | "facts" => 1,
         "checkpoint" | "rollback" | "del" | "remove" | "units" | "unit" => 1,
+        "light" | "camera" => 1,
         "undo" => 0,
         "box" => 3,
         "cyl" | "cylinder" | "prism" => 4,
@@ -789,6 +790,8 @@ const CALL_NAMES: &[&str] = &[
     "pow",
     "rand",
     "len",
+    "light",
+    "camera",
 ];
 
 const PIPE_OP_NAMES: &[&str] = &[
@@ -934,6 +937,8 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
             "name",
         ],
         "units" | "unit" => &["name", "unit"],
+        "light" => &["name", "type", "kind", "at", "pos", "target", "look_at", "dir", "color", "intensity", "power", "range", "cone"],
+        "camera" => &["name", "at", "pos", "target", "look_at", "fov", "near", "far"],
         "undo" => &[],
         "box" => &["sx", "x", "w", "width", "sy", "y", "d", "depth", "sz", "z", "h", "height", "rot", "rotate", "at", "center", "z0"],
         "cyl" | "cylinder" | "prism" => &["r", "radius", "h", "height", "len", "length", "segs", "segments", "sides", "axis", "rot", "rotate", "at", "center", "z0"],
@@ -2647,10 +2652,99 @@ impl<'a> Parser<'a> {
                     .or_else(|| kw.get("tag"))
                     .ok_or(format!("{ctx}: missing part name"))?
                     .as_str(&ctx)?;
-                self.scene
-                    .remove_part(target)
-                    .map_err(|e| format!("{ctx}: {e}"))?;
+                if self.scene.remove_stage_object(target) {
+                    return Ok(Val::Bool(true));
+                }
+                self.scene.remove_part(target).map_err(|e| format!("{ctx}: {e}"))?;
                 self.vars.remove(target);
+                return Ok(Val::Bool(true));
+            }
+            "light" | "camera" => {
+                let lname = pos
+                    .first()
+                    .or_else(|| kw.get("name"))
+                    .ok_or(format!("{ctx}: missing name, e.g. {name}(\"sun\", ...)"))?
+                    .as_str(&ctx)?
+                    .to_string();
+                if lname.is_empty() || is_builtin_name(&lname) {
+                    return Err(format!("{ctx}: invalid name '{lname}'"));
+                }
+                let v3 = |keys: &[&str]| -> Result<Option<[f64; 3]>, String> {
+                    for k in keys {
+                        if let Some(v) = kw.get(*k) {
+                            let p = v.as_vec3(&ctx)?;
+                            if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
+                                return Err(format!("{ctx}: {k} must be finite"));
+                            }
+                            return Ok(Some([p.x, p.y, p.z]));
+                        }
+                    }
+                    Ok(None)
+                };
+                let num = |k: &str| -> Result<Option<f64>, String> {
+                    kw.get(k).map(|v| v.as_num(&ctx).and_then(|x| check_finite(x, &ctx))).transpose()
+                };
+                let target = v3(&["target", "look_at"])?.unwrap_or([0.0, 0.0, 0.0]);
+                if name == "camera" {
+                    let at = v3(&["at", "pos"])?.ok_or(format!("{ctx}: missing at=(x, y, z)"))?;
+                    if at == target {
+                        return Err(format!("{ctx}: at and target must differ"));
+                    }
+                    let fov = num("fov")?.unwrap_or(50.0);
+                    if !(1.0..=170.0).contains(&fov) {
+                        return Err(format!("{ctx}: fov must be between 1 and 170 degrees (got {fov})"));
+                    }
+                    let near = num("near")?.unwrap_or(0.05);
+                    let far = num("far")?;
+                    if near <= 0.0 || far.is_some_and(|f| f <= near) {
+                        return Err(format!("{ctx}: need 0 < near < far"));
+                    }
+                    let cam = sculta_core::Camera { at, target, fov_deg: fov, near, far };
+                    self.scene.set_camera(&lname, cam).map_err(|e| format!("{ctx}: {e}"))?;
+                    return Ok(Val::Bool(true));
+                }
+                let kind_s = match kw.get("type").or_else(|| kw.get("kind")) {
+                    Some(v) => v.as_str(&ctx)?.to_string(),
+                    None => "point".to_string(),
+                };
+                let kind = sculta_core::LightKind::parse(&kind_s)
+                    .ok_or(format!("{ctx}: unknown light type '{kind_s}' (sun, point, spot)"))?;
+                // A sun given only a direction: dir=(dx, dy, dz) means light travels that way.
+                let (at, target) = match (v3(&["at", "pos"])?, v3(&["dir"])?) {
+                    (_, Some(d)) if kind == sculta_core::LightKind::Sun => ([0.0, 0.0, 0.0], d),
+                    (Some(a), _) => (a, target),
+                    (None, _) if kind == sculta_core::LightKind::Sun => ([3.0, -4.0, 8.0], target),
+                    (None, _) => return Err(format!("{ctx}: missing at=(x, y, z)")),
+                };
+                if kind != sculta_core::LightKind::Point && at == target {
+                    return Err(format!("{ctx}: at and target must differ"));
+                }
+                let color = match kw.get("color") {
+                    Some(c) => {
+                        let c = c.as_rgba(&ctx)?;
+                        [f64::from(c[0]), f64::from(c[1]), f64::from(c[2])]
+                    }
+                    None => [1.0, 1.0, 1.0],
+                };
+                let intensity = num("intensity")?.or(num("power")?).unwrap_or(kind.default_intensity());
+                if intensity < 0.0 {
+                    return Err(format!("{ctx}: intensity must not be negative"));
+                }
+                let range = num("range")?;
+                if range.is_some_and(|r| r <= 0.0) {
+                    return Err(format!("{ctx}: range must be positive"));
+                }
+                let cone = match kw.get("cone") {
+                    None => (20.0, 30.0),
+                    Some(Val::Num(o)) => (o * 0.75, *o),
+                    Some(Val::List(v)) if v.len() == 2 => (v[0].as_num(&ctx)?, v[1].as_num(&ctx)?),
+                    Some(_) => return Err(format!("{ctx}: cone=outer or cone=(inner, outer) in degrees")),
+                };
+                if !(0.0 <= cone.0 && cone.0 < cone.1 && cone.1 <= 90.0) {
+                    return Err(format!("{ctx}: cone needs 0 <= inner < outer <= 90 degrees"));
+                }
+                let light = sculta_core::Light { kind, at, target, color, intensity, range, cone_deg: cone };
+                self.scene.set_light(&lname, light).map_err(|e| format!("{ctx}: {e}"))?;
                 return Ok(Val::Bool(true));
             }
             // Scene-wide glTF export defaults: `pivot("base")`, `smooth(50)`, `flat()` (no mesh argument).
