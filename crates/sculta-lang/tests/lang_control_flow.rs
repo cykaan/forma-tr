@@ -120,3 +120,37 @@ fn conditional_errors_and_keywords() {
     }
     assert!(err("def and(x) = x").contains("cannot redefine"));
 }
+
+#[test]
+fn list_indexing_and_math_helpers() {
+    let s = scalars(
+        r#"
+pts = [(1, 2, 3), (4, 5, 6), (7, 8, 9)]
+a = pts[0][1]
+b = pts[-1][0]
+c = len(pts)
+d = [p[2] for p in pts][1]
+e = min(3, 1, 2)
+f = max(4, 9, 2)
+g = floor(2.7) + ceil(2.1) + round(2.5)
+h = pow(2, 10)
+i = clamp(12, 0, 10)
+j = len("Şişli")
+k = pts[c - 1][2]
+"#,
+    );
+    for (n, v) in [("a", 2.0), ("b", 7.0), ("c", 3.0), ("d", 6.0), ("e", 1.0), ("f", 9.0), ("g", 8.0), ("h", 1024.0), ("i", 10.0), ("j", 5.0), ("k", 9.0)] {
+        assert_eq!(num(&s, n), v, "{n}");
+    }
+    // Index used to place a part.
+    let s = scalars("pts = [(0,0,0), (3,0,0)]\nb = box(1,1,1, at=pts[1])");
+    assert!((s.get_part("b").unwrap().aabb().max.x - 3.5).abs() < 1e-9);
+
+    assert!(err("x = [1, 2][2]").contains("out of range"));
+    assert!(err("x = [1, 2][0.5]").contains("whole number"));
+    assert!(err("x = 5[0]").contains("only lists"));
+    assert!(err("x = min()").contains("at least 2"));
+    assert!(err("x = clamp(1, 5, 0)").contains("must not be greater than"));
+    // `max` and `min` still work as bare selector keywords.
+    scalars("p = box(1,1,1) | align(z, min, 0)");
+}
