@@ -319,6 +319,43 @@ impl Scene {
         Ok(mesh)
     }
 
+    /// Read raw bytes (e.g. a texture image) from attached in-memory assets or, if
+    /// `allow_fs_import`, from disk under the same import-root rules as `load()`.
+    pub fn read_asset_bytes(&self, path_or_key: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
+        if let Some(bytes) = self.assets.get(path_or_key) {
+            if bytes.len() > max_bytes {
+                return Err(format!("'{path_or_key}' exceeds max size ({max_bytes} bytes)"));
+            }
+            return Ok(bytes.clone());
+        }
+        if !self.allow_fs_import {
+            return Err(format!(
+                "filesystem access disabled in sandboxed mode; upload '{path_or_key}' in request assets"
+            ));
+        }
+        let target_path = Path::new(path_or_key);
+        let file = if let Some(ref root) = self.fs_import_root {
+            let canon_root = std::fs::canonicalize(root)
+                .map_err(|e| format!("invalid filesystem import root '{}': {e}", root.display()))?;
+            let canon_file = std::fs::canonicalize(target_path)
+                .map_err(|e| format!("cannot resolve path '{path_or_key}': {e}"))?;
+            if !canon_file.starts_with(&canon_root) {
+                return Err(format!(
+                    "path '{path_or_key}' escapes allowed directory '{}'",
+                    root.display()
+                ));
+            }
+            canon_file
+        } else {
+            target_path.to_path_buf()
+        };
+        let meta = std::fs::metadata(&file).map_err(|e| format!("cannot read '{path_or_key}': {e}"))?;
+        if meta.len() as usize > max_bytes {
+            return Err(format!("'{path_or_key}' exceeds max size ({max_bytes} bytes)"));
+        }
+        std::fs::read(&file).map_err(|e| format!("cannot read '{path_or_key}': {e}"))
+    }
+
     /// Load a mesh from attached in-memory assets or (if `allow_fs_import`) from disk.
     pub fn load_asset_mesh(&self, path_or_key: &str) -> Result<PolyMesh, String> {
         self.load_asset_mesh_with_opts(path_or_key, None)

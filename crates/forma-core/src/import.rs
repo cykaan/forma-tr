@@ -574,6 +574,7 @@ pub fn read_glb_bytes_with_opts(bytes: &[u8], yup_override: Option<bool>) -> Res
                         transmission,
                         ior,
                         double_sided,
+                        texture: None,
                     });
                     mat_map.insert(mi, slot);
                     Some(slot)

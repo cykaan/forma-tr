@@ -2,7 +2,7 @@
 //! 3MF (.3mf), faceted STEP (.step/.stp), and Blender (.blend via optional Blender CLI bridge).
 
 use crate::math::Vec3;
-use crate::mesh::{Material, PolyMesh};
+use crate::mesh::{Material, PolyMesh, Texture};
 use crate::units::Unit;
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -53,6 +53,53 @@ pub(crate) fn linear_rgba_to_srgb(rgba: [f32; 4]) -> [f32; 4] {
     ]
 }
 
+/// `(bufferViews to add, images, textures, samplers)` produced by `TextureSink::finish`.
+type TextureParts = (Vec<serde_json::Value>, serde_json::Value, serde_json::Value, serde_json::Value);
+
+/// Collects the base-color images used by exported materials (one glTF image + texture each).
+#[derive(Default)]
+struct TextureSink {
+    list: Vec<Texture>,
+}
+
+impl TextureSink {
+    /// glTF texture index for `t`, adding it on first use (deduplicated by name and content).
+    fn index(&mut self, t: &Texture) -> usize {
+        if let Some(i) = self.list.iter().position(|x| x.name == t.name && x.bytes == t.bytes) {
+            return i;
+        }
+        self.list.push(t.clone());
+        self.list.len() - 1
+    }
+
+    /// Append the image bytes to the binary buffer and return
+    /// `(bufferViews to add, images, textures, samplers)`; `None` when no texture was used.
+    fn finish(&self, bin: &mut Vec<u8>, first_bview: usize) -> Option<TextureParts> {
+        if self.list.is_empty() {
+            return None;
+        }
+        let mut bviews = Vec::new();
+        let mut images = Vec::new();
+        let mut textures = Vec::new();
+        for (i, t) in self.list.iter().enumerate() {
+            while bin.len() % 4 != 0 {
+                bin.push(0);
+            }
+            let off = bin.len();
+            bin.extend_from_slice(&t.bytes);
+            bviews.push(serde_json::json!({"buffer": 0, "byteOffset": off, "byteLength": t.bytes.len()}));
+            images.push(serde_json::json!({"name": t.name, "mimeType": t.mime, "bufferView": first_bview + i}));
+            textures.push(serde_json::json!({"source": i, "sampler": 0}));
+        }
+        while bin.len() % 4 != 0 {
+            bin.push(0);
+        }
+        // Linear mip-mapped filtering, repeat wrapping (tiles across large surfaces).
+        let samplers = serde_json::json!([{"magFilter": 9729, "minFilter": 9987, "wrapS": 10497, "wrapT": 10497}]);
+        Some((bviews, serde_json::json!(images), serde_json::json!(textures), samplers))
+    }
+}
+
 /// Build a spec-compliant glTF 2.0 material JSON object from a Forma `Material`.
 /// Converts sRGB `color[0..3]` and `emissive[0..3]` to linear RGB per glTF 2.0,
 /// emits `alphaMode: "BLEND"` whenever `color[3] < 1.0`, and records any used KHR
@@ -61,6 +108,7 @@ pub(crate) fn linear_rgba_to_srgb(rgba: [f32; 4]) -> [f32; 4] {
 fn build_gltf_material(
     mat: &Material,
     used_extensions: &mut BTreeSet<&'static str>,
+    textures: &mut TextureSink,
 ) -> serde_json::Value {
     let base_color = srgb_rgba_to_linear(mat.color);
     let mut obj = serde_json::json!({
@@ -71,6 +119,14 @@ fn build_gltf_material(
             "roughnessFactor": mat.roughness.clamp(0.0, 1.0)
         }
     });
+    if let Some(t) = &mat.texture {
+        let mut info = serde_json::json!({"index": textures.index(t)});
+        if (t.scale - 1.0).abs() > 1e-6 {
+            used_extensions.insert("KHR_texture_transform");
+            info["extensions"] = serde_json::json!({"KHR_texture_transform": {"scale": [t.scale, t.scale]}});
+        }
+        obj["pbrMetallicRoughness"]["baseColorTexture"] = info;
+    }
     if mat.is_alpha_blended() {
         obj["alphaMode"] = serde_json::json!("BLEND");
     }
@@ -114,7 +170,7 @@ fn build_gltf_material(
 
 fn gltf_material_dedup_key(mat: &Material) -> String {
     format!(
-        "{}:{:?}:{}:{}:{:?}:{}:{}:{}:{}",
+        "{}:{:?}:{}:{}:{:?}:{}:{}:{}:{}:{:?}",
         mat.name,
         mat.color,
         mat.metallic,
@@ -124,6 +180,7 @@ fn gltf_material_dedup_key(mat: &Material) -> String {
         mat.transmission,
         mat.ior,
         mat.double_sided,
+        mat.texture.as_ref().map(|t| (&t.name, t.bytes.len(), t.scale)),
     )
 }
 
@@ -194,6 +251,13 @@ fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64) -> Vec<PackedGlbP
     let has_mats = !mesh.materials.is_empty();
     let num_groups = if has_mats { mesh.materials.len() } else { 1 };
     let mut group_has_uvs = vec![false; num_groups];
+    if has_mats {
+        for (gid, m) in mesh.materials.iter().enumerate() {
+            if m.texture.is_some() {
+                group_has_uvs[gid] = true;
+            }
+        }
+    }
     for f in &mesh.faces {
         if !f.uvs.is_empty() && f.uvs.len() == f.verts.len() {
             let gid = if has_mats { (f.mat_id as usize).min(num_groups - 1) } else { 0 };
@@ -472,15 +536,27 @@ pub fn write_glb_bytes_with_unit(mesh: &PolyMesh, yup: bool, unit: Unit) -> Resu
     }
 
     let mut used_extensions: BTreeSet<&'static str> = BTreeSet::new();
+    let mut tex_sink = TextureSink::default();
     let mats_json = if has_mats {
         let mats: Vec<serde_json::Value> = mesh
             .materials
             .iter()
-            .map(|mat| build_gltf_material(mat, &mut used_extensions))
+            .map(|mat| build_gltf_material(mat, &mut used_extensions, &mut tex_sink))
             .collect();
         format!(r#","materials":{}"#, serde_json::Value::Array(mats))
     } else {
         String::new()
+    };
+    let n_bviews = bviews_json.matches("\"buffer\":0").count();
+    let tex_json = match tex_sink.finish(&mut bin, n_bviews) {
+        Some((views, images, textures, samplers)) => {
+            for v in views {
+                bviews_json.push(',');
+                bviews_json.push_str(&v.to_string());
+            }
+            format!(r#","images":{images},"textures":{textures},"samplers":{samplers}"#)
+        }
+        None => String::new(),
     };
     let exts_json = if used_extensions.is_empty() {
         String::new()
@@ -491,10 +567,11 @@ pub fn write_glb_bytes_with_unit(mesh: &PolyMesh, yup: bool, unit: Unit) -> Resu
 
     let yup_flag = if yup { "true" } else { "false" };
     let mut json_bytes = format!(
-        r#"{{"asset":{{"version":"2.0","generator":"forma-core 0.4","extras":{{"forma_yup":{}}}}},"scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{{"mesh":0,"name":"forma_mesh"}}],"meshes":[{{"name":"forma_mesh","primitives":[{}]}}]{}{},"buffers":[{{"byteLength":{}}}],"bufferViews":[{}],"accessors":[{}]}}"#,
+        r#"{{"asset":{{"version":"2.0","generator":"forma-core 0.4","extras":{{"forma_yup":{}}}}},"scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{{"mesh":0,"name":"forma_mesh"}}],"meshes":[{{"name":"forma_mesh","primitives":[{}]}}]{}{}{},"buffers":[{{"byteLength":{}}}],"bufferViews":[{}],"accessors":[{}]}}"#,
         yup_flag,
         prims_json,
         mats_json,
+        tex_json,
         exts_json,
         bin.len(),
         bviews_json,
@@ -610,6 +687,7 @@ pub fn write_scene_glb_bytes_with_options(
     let mut gltf_materials: Vec<serde_json::Value> = Vec::new();
     let mut mat_dedup: HashMap<String, usize> = HashMap::new();
     let mut used_extensions: BTreeSet<&'static str> = BTreeSet::new();
+    let mut tex_sink = TextureSink::default();
     let mut gltf_meshes: Vec<serde_json::Value> = Vec::new();
     let mut proto_to_gltf_mesh: Vec<Option<usize>> = vec![None; prototypes.len()];
 
@@ -679,7 +757,7 @@ pub fn write_scene_glb_bytes_with_options(
                 let key = gltf_material_dedup_key(mat);
                 let mslot = *mat_dedup.entry(key).or_insert_with(|| {
                     let idx = gltf_materials.len();
-                    gltf_materials.push(build_gltf_material(mat, &mut used_extensions));
+                    gltf_materials.push(build_gltf_material(mat, &mut used_extensions, &mut tex_sink));
                     idx
                 });
                 prim["material"] = serde_json::json!(mslot);
@@ -974,6 +1052,10 @@ pub fn write_scene_glb_bytes_with_options(
         return Err("scene had no non-empty meshes to export".into());
     }
     while bin.len() % 4 != 0 { bin.push(0); }
+    let tex_parts = tex_sink.finish(&mut bin, bviews.len());
+    if let Some((views, _, _, _)) = &tex_parts {
+        bviews.extend(views.iter().cloned());
+    }
 
     let mut root = serde_json::json!({
         "asset": {"version": "2.0", "generator": "forma-core 0.4", "extras": {"forma_yup": opts.yup}},
@@ -987,6 +1069,11 @@ pub fn write_scene_glb_bytes_with_options(
     });
     if !gltf_materials.is_empty() {
         root["materials"] = serde_json::json!(gltf_materials);
+    }
+    if let Some((_, images, textures, samplers)) = tex_parts {
+        root["images"] = images;
+        root["textures"] = textures;
+        root["samplers"] = samplers;
     }
     if used_gpu_instancing {
         used_extensions.insert("EXT_mesh_gpu_instancing");

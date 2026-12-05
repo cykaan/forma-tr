@@ -618,6 +618,9 @@ fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
             "double_sided",
             "faces",
             "tag",
+            "texture",
+            "tex",
+            "texture_scale",
         ],
         "mirror" => &["axis", "union"],
         "pattern_linear" | "array" => &["count", "n", "step", "union"],
@@ -2548,8 +2551,28 @@ impl<'a> Parser<'a> {
             }
             "mat" | "material" => {
                 let mname = kw.get("name").or_else(|| pos.first()).map(|v| v.as_str(&ctx)).transpose()?.unwrap_or("mat").to_string();
+                let texture = match kw.get("texture").or_else(|| kw.get("tex")) {
+                    Some(tv) => {
+                        let path = tv.as_str(&ctx)?;
+                        let scale = kw.get("texture_scale").map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(1.0) as f32;
+                        let bytes = self
+                            .scene
+                            .read_asset_bytes(path, 32 * 1024 * 1024)
+                            .map_err(|e| format!("{ctx}: texture: {e}"))?;
+                        Some(forma_core::Texture::from_bytes(path, bytes, scale).map_err(|e| format!("{ctx}: {e}"))?)
+                    }
+                    None => {
+                        if kw.contains_key("texture_scale") {
+                            return Err(format!("{ctx}: texture_scale needs texture=\"file.png\""));
+                        }
+                        None
+                    }
+                };
+                // A texture is multiplied by `color`, so it defaults to white (image colors as-is).
                 let mut rgba = if let Some(cv) = kw.get("color").or_else(|| pos.get(1)) {
                     cv.as_rgba(&ctx)?
+                } else if texture.is_some() {
+                    [1.0, 1.0, 1.0, 1.0]
                 } else {
                     [0.78, 0.80, 0.84, 1.0]
                 };
@@ -2605,6 +2628,7 @@ impl<'a> Parser<'a> {
                     transmission: transmission.clamp(0.0, 1.0),
                     ior: ior.clamp(1.0, 3.0),
                     double_sided,
+                    texture,
                 };
                 mesh.assign_material(mat, tag_filter);
                 Ok(mesh)

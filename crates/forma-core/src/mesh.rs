@@ -41,6 +41,41 @@ pub struct Material {
     /// Render both sides of faces (emits glTF `doubleSided: true`).
     #[serde(default)]
     pub double_sided: bool,
+    /// Optional base-color image (PNG or JPEG), embedded in `.glb` exports and multiplied by `color`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texture: Option<Texture>,
+}
+
+/// An embedded PNG/JPEG image used as a material's base-color texture.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Texture {
+    /// Source path or asset key (also the image name in glTF).
+    pub name: String,
+    /// `image/png` or `image/jpeg`.
+    pub mime: String,
+    /// Repeats per model unit along the projected UV axes (`1.0` = one image per unit).
+    pub scale: f32,
+    /// Raw image file bytes (shared between copies of the material).
+    #[serde(skip)]
+    pub bytes: std::sync::Arc<Vec<u8>>,
+}
+
+impl Texture {
+    /// Build from raw file bytes, checking that they are a PNG or JPEG image.
+    pub fn from_bytes(name: impl Into<String>, bytes: Vec<u8>, scale: f32) -> Result<Self, String> {
+        let name = name.into();
+        let mime = if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+            "image/png"
+        } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+            "image/jpeg"
+        } else {
+            return Err(format!("texture '{name}' is not a PNG or JPEG image"));
+        };
+        if !scale.is_finite() || scale <= 0.0 {
+            return Err(format!("texture scale must be positive (got {scale})"));
+        }
+        Ok(Self { name, mime: mime.into(), scale, bytes: std::sync::Arc::new(bytes) })
+    }
 }
 
 impl Default for Material {
@@ -55,6 +90,7 @@ impl Default for Material {
             transmission: 0.0,
             ior: 1.5,
             double_sided: false,
+            texture: None,
         }
     }
 }
