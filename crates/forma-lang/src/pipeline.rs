@@ -400,6 +400,10 @@ fn max_call_positional(name: &str) -> Option<usize> {
         "sqrt" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "abs" | "deg" | "rad" => 1,
         "atan2" => 2,
         "rand" => 4,
+        "len" | "floor" | "ceil" | "round" => 1,
+        "pow" => 2,
+        "clamp" => 3,
+        "min" | "max" => 64,
         "bezier" => 2,
         "nurbs" | "bspline" => 3,
         "clearance" | "section" => 2,
@@ -466,7 +470,7 @@ const CALL_NAMES: &[&str] = &[
     "box", "cyl", "cylinder", "prism", "cone", "frustum", "sphere", "torus", "revolve", "arc_tube", "tube", "extrude2d",
     "pipe", "hollow_cyl", "loft", "sheet", "thread", "helix", "sweep", "text3d", "text", "gear", "load", "import", "bezier", "nurbs",
     "bspline", "clearance", "section", "features", "facts", "checkpoint", "rollback", "undo", "units", "unit", "del", "remove", "group", "inst", "instance", "sqrt", "sin",
-    "cos", "tan", "asin", "acos", "atan", "atan2", "abs", "deg", "rad", "rand",
+    "cos", "tan", "asin", "acos", "atan", "atan2", "abs", "deg", "rad", "rand", "len", "min", "max", "floor", "ceil", "round", "pow", "clamp",
 ];
 
 const PIPE_OP_NAMES: &[&str] = &[
@@ -549,6 +553,11 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
         "sqrt" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "abs" | "deg" | "rad" => &["x"],
         "atan2" => &["y", "x"],
         "rand" => &["i", "lo", "hi", "seed"],
+        "len" => &["x"],
+        "floor" | "ceil" | "round" => &["x"],
+        "pow" => &["x", "y"],
+        "clamp" => &["x", "lo", "hi"],
+        "min" | "max" => &[],
         "bezier" => &["points", "pts", "segs", "segments"],
         "nurbs" | "bspline" => &["points", "pts", "degree", "deg", "segs", "segments", "weights"],
         "clearance" => &["a", "b"],
@@ -1153,10 +1162,39 @@ impl<'a> Parser<'a> {
             self.bump();
             self.parse_unary()
         } else {
-            self.parse_atom()
+            self.parse_postfix()
         };
         self.leave();
         res
+    }
+
+    /// `atom[i]` indexing (repeatable: `grid[r][c]`); negative indices count from the end.
+    fn parse_postfix(&mut self) -> Result<Val, String> {
+        let mut v = self.parse_atom()?;
+        while matches!(self.peek(), Tok::LBracket) {
+            let line = self.line();
+            self.bump();
+            let iv = self.parse_pipe()?;
+            self.expect(&Tok::RBracket)?;
+            let ctx = format!("line {line}: index");
+            let items = match v {
+                Val::List(items) => items,
+                Val::Str(_) => return Err(format!("{ctx}: strings cannot be indexed")),
+                Val::Mesh(_) => return Err(format!("{ctx}: meshes cannot be indexed")),
+                _ => return Err(format!("{ctx}: only lists can be indexed")),
+            };
+            let i = iv.as_num(&ctx)?;
+            if !i.is_finite() || i.fract() != 0.0 {
+                return Err(format!("{ctx}: index must be a whole number (got {i})"));
+            }
+            let n = items.len() as f64;
+            let k = if i < 0.0 { n + i } else { i };
+            if k < 0.0 || k >= n {
+                return Err(format!("{ctx}: index {i} out of range for list of length {}", items.len()));
+            }
+            v = items.into_iter().nth(k as usize).expect("bounds checked");
+        }
+        Ok(v)
     }
 
     fn parse_atom(&mut self) -> Result<Val, String> {
@@ -1612,6 +1650,47 @@ impl<'a> Parser<'a> {
                 return Ok(Val::Num(check_finite(y.atan2(x), "atan2")?));
             }
             "abs" => return Ok(Val::Num(get_num(0, "x", None)?.abs())),
+            "len" => {
+                let v = kw.get("x").or_else(|| pos.first()).ok_or(format!("{ctx}: missing argument 'x'"))?;
+                return match v {
+                    Val::List(items) => Ok(Val::Num(items.len() as f64)),
+                    Val::Str(s) => Ok(Val::Num(s.chars().count() as f64)),
+                    _ => Err(format!("{ctx}: expected a list or string")),
+                };
+            }
+            "floor" => return Ok(Val::Num(get_num(0, "x", None)?.floor())),
+            "ceil" => return Ok(Val::Num(get_num(0, "x", None)?.ceil())),
+            "round" => return Ok(Val::Num(get_num(0, "x", None)?.round())),
+            "pow" => {
+                let x = get_num(0, "x", None)?;
+                let y = get_num(1, "y", None)?;
+                return Ok(Val::Num(check_finite(x.powf(y), &ctx)?));
+            }
+            "clamp" => {
+                let x = get_num(0, "x", None)?;
+                let lo = get_num(1, "lo", None)?;
+                let hi = get_num(2, "hi", None)?;
+                if lo > hi {
+                    return Err(format!("{ctx}: lo ({lo}) must not exceed hi ({hi})"));
+                }
+                return Ok(Val::Num(x.clamp(lo, hi)));
+            }
+            "min" | "max" => {
+                // min(a, b, ...) or min(list)
+                let vals: Vec<Val> = match pos.as_slice() {
+                    [Val::List(items)] => items.clone(),
+                    _ => pos.clone(),
+                };
+                if vals.is_empty() {
+                    return Err(format!("{ctx}: needs at least one number"));
+                }
+                let mut best = vals[0].as_num(&ctx)?;
+                for v in &vals[1..] {
+                    let x = v.as_num(&ctx)?;
+                    best = if name == "min" { best.min(x) } else { best.max(x) };
+                }
+                return Ok(Val::Num(best));
+            }
             "rand" => {
                 // rand(i) / rand(i, seed) / rand(i, lo, hi) / rand(i, lo, hi, seed)
                 let i = check_finite(get_num(0, "i", None)?, &ctx)?;
