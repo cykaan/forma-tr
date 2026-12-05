@@ -56,7 +56,41 @@ section(flange, 0.0)
   assert.ok(s.tx("checkpoint", "v1").includes("OK checkpoint"));
   s.eval("b = cyl(0.5, 4)", { strict: true });
   assert.ok(s.inspect().text.includes("parts=2"));
+  for (const [options, name] of [[{}, "b"], [{ part: "a" }, "a"]]) {
+    const bytes = Buffer.from(s.exportBytes("glb", options));
+    const gltf = JSON.parse(bytes.toString("utf8", 20, 20 + bytes.readUInt32LE(12)));
+    assert.equal(gltf.nodes[0].name, name, "GLB node uses the exported part name");
+    assert.equal(gltf.meshes[0].name, name, "GLB mesh uses the exported part name");
+  }
+  assert.throws(() => s.exportSceneBytes("blend"), (error) => {
+    const [message, supported] = error.message.split("(supported: ");
+    assert.match(message, /unsupported scene export extension '\.blend'/);
+    assert.equal(supported, ".glb, .obj, .stl, .3mf, .step, .stp, .png, .svg)");
+    return true;
+  });
   assert.ok(s.tx("rollback", "v1").includes("parts=1"));
+  const glbMaxX = () => {
+    const glb = Buffer.from(s.exportBytes("glb"));
+    const doc = JSON.parse(glb.toString("utf8", 20, 20 + glb.readUInt32LE(12)));
+    return doc.accessors[doc.meshes[0].primitives[0].attributes.POSITION].max[0];
+  };
+  const beforeSize = glbMaxX();
+  const beforeUnitChange = s.syncStatus();
+  assert.throws(() => s.eval("invalid(", { unit: "mm" }));
+  assert.deepEqual(s.syncStatus(), beforeUnitChange);
+  s.setUnit("mm");
+  assert.equal(s.syncStatus().stale_export, true);
+  const unitRevision = s.syncStatus().rev;
+  s.setUnit("millimeters");
+  assert.equal(s.syncStatus().rev, unitRevision);
+  assert.ok(Math.abs(glbMaxX() / beforeSize - 0.001) < 1e-9);
+  s.tx("undo");
+  assert.equal(glbMaxX(), beforeSize);
+  assert.doesNotMatch(s.inspect().text, /unit=mm/);
+  s.eval("section(a,0)", { unit: "mm" });
+  assert.match(s.inspect().text, /unit=mm/);
+  s.tx("undo");
+  assert.doesNotMatch(s.inspect().text, /unit=mm/);
   s.free();
   console.log("PASS 1/5: JS/WASM ESM API (GLB/STEP/3MF/STL/OBJ/PNG/SVG + stateful tx)");
 
@@ -143,6 +177,12 @@ section(flange, 0.0)
   const cli = join(ROOT, "bin", "forma.mjs");
   const ver = execFileSync(process.execPath, [cli, "--version"], { encoding: "utf-8" }).trim();
   assert.equal(ver, `forma ${pkgVersion}`, ver);
+
+  const boxInput = { input: "p = box(1,1,1)\n", encoding: "utf-8" };
+  const critique = execFileSync(process.execPath, [cli, "eval", "--critique", "--raw-box"], boxInput);
+  assert.match(critique, /^lint\[INFO\|RAW_BOX\]: p: .+/m);
+  const cleanCritique = execFileSync(process.execPath, [cli, "eval", "--critique"], boxInput);
+  assert.doesNotMatch(cleanCritique, /lint/i);
 
   const cliGlb = join(tmp, "cli.glb");
   const cliPng = join(tmp, "cli.png");

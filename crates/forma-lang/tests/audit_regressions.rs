@@ -580,3 +580,216 @@ fn issue_116_lattice_mast_crossing_box_and_tube_beams() {
         );
     }
 }
+
+#[test]
+fn issue_127_hollow_sphere_two_far_apart_cuts_stay_watertight() {
+    use forma_core::boolean::has_self_intersections;
+
+    let batched = r#"
+units("mm")
+v = sphere(150, segs=96) | cut(sphere(146, segs=96)) | cut(sphere(10.5, segs=16), at=[(27.019099381420435, -140.73012566119922, 37.0), (128.77727803391915, -64.51117005739926, 34.04)])
+"#;
+    let sequential = r#"
+units("mm")
+v = sphere(150, segs=96) | cut(sphere(146, segs=96))
+  | cut(sphere(10.5, segs=16), at=(27.019099381420435, -140.73012566119922, 37.0))
+  | cut(sphere(10.5, segs=16), at=(128.77727803391915, -64.51117005739926, 34.04))
+"#;
+    for (label, script) in [("batched", batched), ("sequential", sequential)] {
+        let mut s = Scene::new();
+        s.strict_manifold = true;
+        eval_script(&mut s, Dialect::Pipe, script)
+            .unwrap_or_else(|e| panic!("issue #127 ({label}) failed under strict: {e}"));
+        let m = s.get_part("v").expect("part v");
+        let inv = MeshInvariants::compute(m);
+        assert!(
+            inv.is_valid_solid()
+                && inv.non_manifold_edges == 0
+                && inv.boundary_edges == 0
+                && inv.genus == 1
+                && !has_self_intersections(m),
+            "issue #127 ({label}) invalid: {inv:?}"
+        );
+    }
+}
+
+#[test]
+fn issue_129_bevel_outer_rim_on_holed_and_stepped_discs() {
+    use forma_core::boolean::has_self_intersections;
+
+    let script = r#"
+units("mm")
+plain = cyl(32, 4, segs=96) | bevel(outer_rim, 0.8)
+holed_outer = cyl(32, 4, segs=96) | cut(cyl(6, 8, segs=32), at=[(15, 0, 0)]) | bevel(outer_rim, 0.8)
+holed_top = cyl(32, 4, segs=96) | cut(cyl(6, 8, segs=32), at=[(15, 0, 0)]) | bevel(top_rim, 0.8)
+holed_bot = cyl(32, 4, segs=96) | cut(cyl(6, 8, segs=32), at=[(15, 0, 0)]) | bevel(bottom_rim, 0.8)
+holed_smooth = cyl(32, 4, segs=96) | cut(cyl(6, 8, segs=32), at=[(15, 0, 0)]) | bevel(outer_rim, 0.8, segs=3)
+holed_sharp = cyl(32, 4, segs=96) | cut(cyl(6, 8, segs=32), at=[(15, 0, 0)]) | bevel(sharp, 0.8)
+holed_diag = cyl(32, 4, segs=96) | cut(cyl(6, 8, segs=32), at=[(7.5, 13, 0)]) | bevel(outer_rim, 0.8)
+stepped = cyl(32, 4, segs=96) | add(cyl(8, 36, segs=48, z0=1)) | bevel(outer_rim, 0.8)
+"#;
+    let mut s = Scene::new();
+    s.strict_manifold = true;
+    eval_script(&mut s, Dialect::Pipe, script).expect("issue #129 bevel cases must pass strict");
+
+    for name in [
+        "plain",
+        "holed_outer",
+        "holed_top",
+        "holed_bot",
+        "holed_smooth",
+        "holed_sharp",
+        "holed_diag",
+        "stepped",
+    ] {
+        let m = s.get_part(name).unwrap_or_else(|e| panic!("missing part {name}: {e}"));
+        let inv = MeshInvariants::compute(m);
+        assert!(
+            inv.is_valid_solid() && !has_self_intersections(m),
+            "issue #129 part '{name}' invalid: {inv:?}"
+        );
+    }
+
+    // Cut-then-bevel(outer_rim) must match bevel-first cut-second volume accurately.
+    let v_plain = MeshInvariants::compute(s.get_part("plain").unwrap()).volume;
+    let v_holed = MeshInvariants::compute(s.get_part("holed_outer").unwrap()).volume;
+    let hole_vol = 0.5 * 32.0 * 36.0 * (2.0 * std::f64::consts::PI / 32.0).sin() * 4.0;
+    assert!(
+        ((v_plain - hole_vol) - v_holed).abs() < 0.1,
+        "holed_outer vol={v_holed:.3} should match plain-hole={:.3}",
+        v_plain - hole_vol
+    );
+}
+
+#[test]
+fn issue_130_remesh_sphere_nurbs_tube_union_watertight_across_voxel_sizes() {
+    use forma_core::boolean::has_self_intersections;
+
+    for vs in [0.006, 0.008, 0.01, 0.015] {
+        let script = format!(
+            r#"
+_body = sphere(0.22) | scale(1.0, 0.85, 1.12) | move(0, 0, 0.25)
+_tail = tube(nurbs([(0.0, 0.16, 0.12), (0.03, 0.27, 0.08), (0.06, 0.38, 0.11), (0.07, 0.45, 0.20)], segs=24), r=0.025, segs=16)
+remeshed = _body | add(_tail) | remesh(voxel_size={vs})
+"#
+        );
+        let mut s = Scene::new();
+        s.strict_manifold = true;
+        eval_script(&mut s, Dialect::Pipe, &script)
+            .unwrap_or_else(|e| panic!("issue #130 voxel_size={vs} failed under strict: {e}"));
+        let m = s.get_part("remeshed").expect("part remeshed");
+        let inv = MeshInvariants::compute(m);
+        assert!(
+            inv.is_valid_solid()
+                && inv.non_manifold_edges == 0
+                && inv.boundary_edges == 0
+                && !has_self_intersections(m),
+            "issue #130 voxel_size={vs} invalid: {inv:?}"
+        );
+    }
+}
+
+#[test]
+fn step_preserves_solid_and_void_shell_topology() {
+    for (code, shells, plain, hollow) in [
+        ("p=box(1,1,1) | array(2,(3,0,0))", 2, 2, 0),
+        ("p=box(4,4,4) | cut(box(2,2,2))", 2, 0, 1),
+        ("p=box(4,4,4) | cut(box(2,2,2)) | array(2,(6,0,0))", 4, 0, 2),
+    ] {
+        let mut scene = Scene::new();
+        scene.strict_manifold = true;
+        eval_script(&mut scene, Dialect::Pipe, code).unwrap();
+        let step = String::from_utf8(scene.export_scene_bytes("step").unwrap()).unwrap();
+        assert_eq!(step.matches("=CLOSED_SHELL(").count(), shells);
+        assert_eq!(step.matches("=MANIFOLD_SOLID_BREP(").count(), plain);
+        assert_eq!(step.matches("=BREP_WITH_VOIDS(").count(), hollow);
+        assert_eq!(step.matches("=ORIENTED_CLOSED_SHELL(").count(), hollow);
+    }
+}
+
+#[test]
+fn beveled_plate_keeps_the_bore_material_in_glb() {
+    let mut scene = Scene::new();
+    scene.strict_manifold = true;
+    let code = r#"
+        plate=box(6,6,2) | mat("brass") | cut(cyl(1,4) | mat("black"))
+        result=plate | bevel(top_rim,0.2,segs=3)
+    "#;
+    eval_script(&mut scene, Dialect::Pipe, code).unwrap();
+    let bytes = scene
+        .export_mesh_bytes(scene.get_part("result").unwrap(), "glb")
+        .unwrap();
+    let mesh = read_glb_bytes(&bytes).unwrap();
+    let mut bore_faces = 0;
+    for (i, face) in mesh.faces.iter().enumerate() {
+        let bore = face.verts.iter().all(|&vi| {
+            let p = mesh.verts[vi];
+            p.x.hypot(p.y) <= 1.00001
+        }) && mesh.face_normal(i).z.abs() < 1e-6;
+        if bore {
+            bore_faces += 1;
+        }
+        assert_eq!(
+            mesh.materials[face.mat_id as usize].name,
+            if bore { "black" } else { "brass" }
+        );
+    }
+    assert!(bore_faces >= 32);
+}
+
+#[test]
+fn rim_bevel_preserves_a_material_boundary_inside_a_flat_cap() {
+    let mut scene = Scene::new();
+    scene.strict_manifold = true;
+    eval_script(
+        &mut scene,
+        Dialect::Pipe,
+        r#"
+        plate=box(3,6,2,at=(-1.5,0,0)) | mat("red") | add(box(3,6,2,at=(1.5,0,0)) | mat("blue"))
+        result=plate | bevel(top_rim,0.2,segs=3)
+    "#,
+    )
+    .unwrap();
+    let mesh = scene.get_part("result").unwrap();
+    let mut covered = [0.0; 2];
+    for (i, face) in mesh.faces.iter().enumerate().filter(|(_, f)| f.has_tag("top")) {
+        let right = mesh.face_centroid(i).x > 0.0;
+        assert_eq!(
+            mesh.materials[face.mat_id as usize].name,
+            if right { "blue" } else { "red" }
+        );
+        assert!(face.verts.iter().all(|&vi| if right {
+            mesh.verts[vi].x >= -1e-6
+        } else {
+            mesh.verts[vi].x <= 1e-6
+        }));
+        covered[usize::from(right)] += mesh.face_area(i);
+    }
+    for area in covered {
+        assert!((area - 5.6 * 2.8).abs() < 1e-5);
+    }
+}
+
+#[test]
+fn gpu_instance_rotation_uses_accessor_stride_and_parent_transform() {
+    let mut bin = Vec::new();
+    for value in [0.0_f32, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 1.0, 0.0] {
+        bin.extend_from_slice(&value.to_le_bytes());
+    }
+    // Padding before each normalized i8 quaternion. The second rotates 180 degrees around Z.
+    bin.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 127, 0, 0, 0, 0, 0, 0, 127, 0]);
+    let json = r#"{
+        "asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],
+        "nodes":[{"translation":[10,0,0],"children":[1]},{"mesh":0,"name":"panel",
+                  "extensions":{"EXT_mesh_gpu_instancing":{"attributes":{"ROTATION":1}}}}],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+        "buffers":[{"byteLength":52}],
+        "bufferViews":[{"buffer":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":16,"byteStride":8}],
+        "accessors":[{"bufferView":0,"type":"VEC3","componentType":5126,"count":3},
+                     {"bufferView":1,"byteOffset":4,"type":"VEC4","componentType":5120,"normalized":true,"count":2}]
+    }"#;
+    let parts = forma_core::import::read_glb_parts(&make_glb(json, &bin), Some(false)).unwrap();
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[0].1.aabb().max.x, 12.0);
+    assert_eq!(parts[1].1.aabb().min.x, 8.0);
+}

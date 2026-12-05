@@ -401,6 +401,15 @@ pub fn write_glb_bytes(mesh: &PolyMesh, yup: bool) -> Result<Vec<u8>, String> {
 /// Serialize a PolyMesh to binary glTF 2.0 (.glb) bytes. glTF positions are defined in metres,
 /// so vertex positions are scaled from `unit` to metres (normals are unaffected).
 pub fn write_glb_bytes_with_unit(mesh: &PolyMesh, yup: bool, unit: Unit) -> Result<Vec<u8>, String> {
+    write_named_glb_bytes(mesh, yup, unit, "forma_mesh")
+}
+
+pub(crate) fn write_named_glb_bytes(
+    mesh: &PolyMesh,
+    yup: bool,
+    unit: Unit,
+    name: &str,
+) -> Result<Vec<u8>, String> {
     let has_mats = !mesh.materials.is_empty();
     let prims = pack_glb_primitives(mesh, yup, unit.meters_per_unit());
     if prims.is_empty() {
@@ -566,8 +575,9 @@ pub fn write_glb_bytes_with_unit(mesh: &PolyMesh, yup: bool, unit: Unit) -> Resu
     };
 
     let yup_flag = if yup { "true" } else { "false" };
+    let name_json = serde_json::json!(name);
     let mut json_bytes = format!(
-        r#"{{"asset":{{"version":"2.0","generator":"forma-core 0.4","extras":{{"forma_yup":{}}}}},"scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{{"mesh":0,"name":"forma_mesh"}}],"meshes":[{{"name":"forma_mesh","primitives":[{}]}}]{}{}{},"buffers":[{{"byteLength":{}}}],"bufferViews":[{}],"accessors":[{}]}}"#,
+        r#"{{"asset":{{"version":"2.0","generator":"forma-core 0.4","extras":{{"forma_yup":{}}}}},"scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{{"mesh":0,"name":{name_json}}}],"meshes":[{{"name":{name_json},"primitives":[{}]}}]{}{}{},"buffers":[{{"byteLength":{}}}],"bufferViews":[{}],"accessors":[{}]}}"#,
         yup_flag,
         prims_json,
         mats_json,
@@ -1135,7 +1145,17 @@ pub fn write_glb(mesh: &PolyMesh, path: &Path, yup: bool) -> Result<(), String> 
 
 /// Write a `.glb` file, scaling positions from `unit` to glTF metres.
 pub fn write_glb_with_unit(mesh: &PolyMesh, path: &Path, yup: bool, unit: Unit) -> Result<(), String> {
-    let bytes = write_glb_bytes_with_unit(mesh, yup, unit)?;
+    write_named_glb(mesh, path, yup, unit, "forma_mesh")
+}
+
+fn write_named_glb(
+    mesh: &PolyMesh,
+    path: &Path,
+    yup: bool,
+    unit: Unit,
+    name: &str,
+) -> Result<(), String> {
+    let bytes = write_named_glb_bytes(mesh, yup, unit, name)?;
     let f = File::create(path).map_err(|e| format!("create {}: {e}", path.display()))?;
     let mut w = BufWriter::new(f);
     w.write_all(&bytes).map_err(|e| e.to_string())?;
@@ -1470,19 +1490,60 @@ fn step_escape_str(s: &str) -> String {
         .collect()
 }
 
-fn append_step_solid(
+/// Connected outer shells become solids; an inward shell belongs to the smallest
+/// outer shell that contains it. The signed volume is computed about a local
+/// origin so translating a small solid does not change its classification.
+struct StepShell {
+    faces: Vec<usize>,
+    bounds: crate::math::Aabb,
+    volume: f64,
+}
+
+impl StepShell {
+    fn new(mesh: &PolyMesh, faces: Vec<usize>) -> Self {
+        let mut bounds = crate::math::Aabb::empty();
+        let mut volume = 0.0;
+        let origin = faces
+            .iter()
+            .find_map(|&fi| mesh.faces[fi].verts.first())
+            .map_or(Vec3::ZERO, |&vi| mesh.verts[vi]);
+        for &fi in &faces {
+            for [a, b, c] in mesh.triangulate_face(fi) {
+                let [a, b, c] = [a, b, c].map(|vi| mesh.verts[vi]);
+                for p in [a, b, c] {
+                    bounds.include(p);
+                }
+                volume += (a - origin).dot((b - origin).cross(c - origin)) / 6.0;
+            }
+        }
+        Self { faces, bounds, volume }
+    }
+
+    fn contains(&self, mesh: &PolyMesh, p: Vec3) -> bool {
+        self.bounds.overlaps(&crate::math::Aabb { min: p, max: p }, 0.0)
+            && crate::spatial::point_inside_triangles(
+                self.faces
+                    .iter()
+                    .flat_map(|&fi| mesh.triangulate_face(fi))
+                    .map(|indices| indices.map(|i| mesh.verts[i])),
+                p,
+            )
+    }
+}
+
+fn append_step_solids(
     mesh: &PolyMesh,
     solid_name: &str,
     s: &mut String,
     next_id: &mut usize,
-) -> Option<usize> {
+) -> Result<Vec<usize>, String> {
     let mut alloc = || {
         let id = *next_id;
         *next_id += 1;
         id
     };
     if mesh.verts.is_empty() || mesh.faces.is_empty() {
-        return None;
+        return Ok(Vec::new());
     }
 
     let mut vp_ids = Vec::with_capacity(mesh.verts.len());
@@ -1496,33 +1557,40 @@ fn append_step_solid(
         vp_ids.push(vpid);
     }
 
-    let mut planar_faces: Vec<Vec<usize>> = Vec::with_capacity(mesh.faces.len());
-    for (fi, f) in mesh.faces.iter().enumerate() {
-        let n = f.verts.len();
-        if n < 3 {
-            continue;
-        }
-        if n == 3 {
-            planar_faces.push(f.verts.to_vec());
-            continue;
-        }
-        let fnrm = mesh.face_normal(fi);
-        let p0 = mesh.verts[f.verts[0]];
-        let max_dev = f.verts[1..]
-            .iter()
-            .map(|&vi| (mesh.verts[vi] - p0).dot(fnrm).abs())
-            .fold(0.0_f64, f64::max);
-        if fnrm.len_sq() >= 0.5 && max_dev <= 1e-6 {
-            planar_faces.push(f.verts.to_vec());
-        } else {
-            for [a, b, c] in mesh.triangulate_face(fi) {
-                planar_faces.push(vec![a, b, c]);
+    let shells: Vec<_> = crate::boolean::connected_face_groups(mesh)
+        .into_iter()
+        .map(|faces| StepShell::new(mesh, faces))
+        .collect();
+    let mut planar_faces = Vec::with_capacity(mesh.faces.len());
+    for (shell_id, shell) in shells.iter().enumerate() {
+        for &fi in &shell.faces {
+            let f = &mesh.faces[fi];
+            let n = f.verts.len();
+            if n < 3 {
+                continue;
+            }
+            if n == 3 {
+                planar_faces.push((shell_id, f.verts.to_vec()));
+                continue;
+            }
+            let fnrm = mesh.face_normal(fi);
+            let p0 = mesh.verts[f.verts[0]];
+            let max_dev = f.verts[1..]
+                .iter()
+                .map(|&vi| (mesh.verts[vi] - p0).dot(fnrm).abs())
+                .fold(0.0_f64, f64::max);
+            if fnrm.len_sq() >= 0.5 && max_dev <= 1e-6 {
+                planar_faces.push((shell_id, f.verts.to_vec()));
+            } else {
+                for [a, b, c] in mesh.triangulate_face(fi) {
+                    planar_faces.push((shell_id, vec![a, b, c]));
+                }
             }
         }
     }
 
     let mut edge_map: std::collections::BTreeMap<(usize, usize), usize> = std::collections::BTreeMap::new();
-    for fv in &planar_faces {
+    for (_, fv) in &planar_faces {
         let n = fv.len();
         for i in 0..n {
             let u = fv[i];
@@ -1554,8 +1622,12 @@ fn append_step_solid(
         }
     }
 
-    let mut face_ids = Vec::with_capacity(planar_faces.len());
-    for fv in &planar_faces {
+    let mut face_ids = vec![Vec::new(); shells.len()];
+    for (shell_id, fv) in &mut planar_faces {
+        // STEP voids reference an outward closed shell with reversed orientation.
+        if shells[*shell_id].volume < 0.0 {
+            fv.reverse();
+        }
         let n = fv.len();
         if n < 3 {
             continue;
@@ -1613,21 +1685,51 @@ fn append_step_solid(
         s.push_str(&format!("#{ax_id}=AXIS2_PLACEMENT_3D('',#{},#{n_dir},#{r_dir});\n", cp_ids[fv[0]]));
         s.push_str(&format!("#{pl_id}=PLANE('',#{ax_id});\n"));
         s.push_str(&format!("#{af_id}=ADVANCED_FACE('',(#{fb_id}),#{pl_id},.T.);\n"));
-        face_ids.push(af_id);
+        face_ids[*shell_id].push(af_id);
     }
 
-    if face_ids.is_empty() {
-        return None;
+    let mut shell_ids = Vec::with_capacity(shells.len());
+    for faces in face_ids {
+        if faces.is_empty() {
+            return Err(format!("empty STEP shell in '{solid_name}'"));
+        }
+        let id = alloc();
+        let refs: Vec<_> = faces.iter().map(|f| format!("#{f}")).collect();
+        s.push_str(&format!("#{id}=CLOSED_SHELL('',({}));\n", refs.join(",")));
+        shell_ids.push(id);
     }
-    let sh_id = alloc();
-    let msb_id = alloc();
-    let f_list: Vec<String> = face_ids.iter().map(|id| format!("#{id}")).collect();
-    s.push_str(&format!("#{sh_id}=CLOSED_SHELL('',({}));\n", f_list.join(",")));
-    s.push_str(&format!(
-        "#{msb_id}=MANIFOLD_SOLID_BREP('{}',#{sh_id});\n",
-        step_escape_str(solid_name)
-    ));
-    Some(msb_id)
+    let mut voids = vec![Vec::new(); shells.len()];
+    for (i, shell) in shells.iter().enumerate().filter(|(_, sh)| sh.volume < 0.0) {
+        let sample = mesh.verts[mesh.faces[shell.faces[0]].verts[0]];
+        let (owner, _) = shells
+            .iter()
+            .enumerate()
+            .filter(|(_, outer)| outer.volume > 0.0 && outer.contains(mesh, sample))
+            .min_by(|(_, a), (_, b)| a.volume.total_cmp(&b.volume))
+            .ok_or_else(|| format!("orphan inward STEP shell in '{solid_name}'"))?;
+        let id = alloc();
+        s.push_str(&format!("#{id}=ORIENTED_CLOSED_SHELL('',*,#{},.F.);\n", shell_ids[i]));
+        voids[owner].push(format!("#{id}"));
+    }
+    let name = step_escape_str(solid_name);
+    let mut ids = Vec::new();
+    for (i, shell) in shells.iter().enumerate().filter(|(_, sh)| sh.volume >= 0.0) {
+        if shell.volume == 0.0 {
+            return Err(format!("zero-volume STEP shell in '{solid_name}'"));
+        }
+        let id = alloc();
+        let outer = shell_ids[i];
+        if voids[i].is_empty() {
+            s.push_str(&format!("#{id}=MANIFOLD_SOLID_BREP('{name}',#{outer});\n"));
+        } else {
+            s.push_str(&format!(
+                "#{id}=BREP_WITH_VOIDS('{name}',#{outer},({}));\n",
+                voids[i].join(",")
+            ));
+        }
+        ids.push(id);
+    }
+    Ok(ids)
 }
 
 /// Export a multi-solid faceted STEP (AP214) scene declaring `unit`.
@@ -1673,9 +1775,7 @@ pub fn write_scene_step_bytes_with_unit(parts: &[(&str, &PolyMesh)], unit: Unit)
     let mut next_id = 20usize;
     let mut msb_ids = Vec::with_capacity(non_empty.len());
     for &(name, mesh) in &non_empty {
-        if let Some(id) = append_step_solid(mesh, name, &mut s, &mut next_id) {
-            msb_ids.push(id);
-        }
+        msb_ids.extend(append_step_solids(mesh, name, &mut s, &mut next_id)?);
     }
     if msb_ids.is_empty() {
         return Err("cannot export empty scene to STEP".into());
@@ -1897,13 +1997,22 @@ pub fn export_mesh(mesh: &PolyMesh, path: &Path) -> Result<(), String> {
 /// Export by extension (.glb, .obj, .stl, .3mf, .step, .stp, and .blend on native)
 /// for a model authored in `unit` (see [`export_mesh_bytes_with_unit`] for per-format behaviour).
 pub fn export_mesh_with_unit(mesh: &PolyMesh, path: &Path, unit: Unit) -> Result<(), String> {
+    export_mesh_with_name(mesh, path, unit, "forma_mesh")
+}
+
+pub(crate) fn export_mesh_with_name(
+    mesh: &PolyMesh,
+    path: &Path,
+    unit: Unit,
+    name: &str,
+) -> Result<(), String> {
     let ext = path
         .extension()
         .and_then(|s| s.to_str())
         .map(|s| s.to_lowercase())
         .unwrap_or_default();
     match ext.as_str() {
-        "glb" => write_glb_with_unit(mesh, path, true, unit),
+        "glb" => write_named_glb(mesh, path, true, unit, name),
         "obj" => write_obj(mesh, path),
         "stl" => write_stl_binary(mesh, path),
         "3mf" => write_3mf_with_unit(mesh, path, unit),
