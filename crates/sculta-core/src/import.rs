@@ -171,6 +171,11 @@ pub fn read_stl_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
     // Check binary STL exact length match
     if bytes.len() >= 84 {
         let n_tris = u32::from_le_bytes([bytes[80], bytes[81], bytes[82], bytes[83]]) as usize;
+        // A well-formed binary STL that is only too large must say so, not fall through to the
+        // ASCII parser and report a misleading "neither valid binary nor UTF-8" error.
+        if n_tris > face_limit() && 84 + n_tris * 50 == bytes.len() {
+            return Err(format!("STL exceeds max face budget ({}); got {n_tris} triangles", face_limit()));
+        }
         if n_tris > 0 && n_tris <= face_limit() && 84 + n_tris * 50 == bytes.len() {
             let mut mesh = PolyMesh::new();
             let mut weld: HashMap<(u64, u64, u64), usize> = HashMap::with_capacity(n_tris);
