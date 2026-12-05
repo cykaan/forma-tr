@@ -13,6 +13,8 @@
 > - Düzeltme: delikli zemin planları (örneğin avlulu binalar) artık her durumda su geçirmez çıkıyor (orijinaldeki #184 hatası).
 > - Büyük modeller: 200.000 yerine 2.000.000 üçgene kadar model açılabiliyor (ayarlanabilir: `--max-faces`). Sınırı aşan dosyalar "dosya bozuk" yerine "model çok büyük" hatası veriyor.
 >
+> **Boyut hedefi:** komut satırı programı en fazla 3 MB (şu an 2,33 MB; orijinal belgelerdeki ~1,7 MB değeri Forma-TR için geçerli değil).
+>
 > Orijinal belgeler aşağıda değiştirilmeden duruyor.
 
 ---
