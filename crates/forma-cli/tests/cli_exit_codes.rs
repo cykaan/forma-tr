@@ -10,12 +10,13 @@ fn run_forma(args: &[&str], stdin_data: &str) -> (i32, String, String) {
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn forma binary");
-    child
-        .stdin
-        .as_mut()
-        .expect("stdin piped")
-        .write_all(stdin_data.as_bytes())
-        .expect("write stdin to forma");
+    // forma may exit before reading stdin at all (an unknown flag exits 2 right away); the
+    // pipe is then closed, which is not a test failure: the exit code is what is checked.
+    match child.stdin.as_mut().expect("stdin piped").write_all(stdin_data.as_bytes()) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {}
+        Err(e) => panic!("write stdin to forma: {e}"),
+    }
     let out = child.wait_with_output().expect("wait for forma process");
     let code = out.status.code().unwrap_or(-1);
     (
