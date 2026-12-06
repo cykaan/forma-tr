@@ -829,6 +829,7 @@ fn mixed_material_glb() -> Vec<u8> {
     out
 }
 
+
 #[test]
 fn issue_187_glb_primitive_without_material_keeps_the_default() {
     let m = forma_core::import::import_mesh_bytes_with_opts(&mixed_material_glb(), "glb", None).unwrap();
@@ -838,6 +839,14 @@ fn issue_187_glb_primitive_without_material_keeps_the_default() {
     let red = m.faces.iter().filter(|f| f.mat_id == 1).count();
     let plain = m.faces.iter().filter(|f| f.mat_id == 0).count();
     assert_eq!((plain, red), (12, 12));
+
+    // The per-part reader (scene import) keeps the default slot too.
+    let parts = forma_core::import::read_glb_parts(&mixed_material_glb(), None).unwrap();
+    assert_eq!(parts.len(), 1);
+    let p = &parts[0].1;
+    assert_eq!(p.materials.len(), 2, "default slot + red");
+    assert_eq!(p.materials[0], forma_core::Material::default());
+    assert_eq!(p.faces.iter().filter(|f| f.mat_id == 0).count(), 12);
 }
 
 #[test]

@@ -5,7 +5,7 @@ use crate::boolean::{boolean_op, BoolOp, OverlapCheck};
 use crate::export::{export_mesh_with_name, export_mesh_with_unit, write_named_glb_bytes};
 use crate::features::{extract_features, MeshFeatures};
 use crate::instancing::{GlbSceneOptions, SceneExportNode, Trs};
-use crate::invariants::MeshInvariants;
+use crate::invariants::{DisplayVolume, MeshInvariants};
 use crate::math::{Aabb, Vec3};
 use crate::mesh::PolyMesh;
 use crate::ops;
@@ -181,6 +181,16 @@ pub struct Scene {
 impl Default for Scene {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+fn observed_volume_delta(previous: f64, current: f64) -> f64 {
+    let delta = current - previous;
+    let tolerance = previous.abs().max(current.abs()) * 1e-9;
+    if delta.abs() > tolerance {
+        delta
+    } else {
+        0.0
     }
 }
 
@@ -1544,7 +1554,7 @@ impl Scene {
             let part_changed = match prev.and_then(|pm| pm.get(name)) {
                 None => true,
                 Some(old) => {
-                    (inv.volume - old.volume).abs() > 1e-4
+                    observed_volume_delta(old.volume, inv.volume) != 0.0
                         || inv.faces != old.faces
                         || inv.verts != old.verts
                         || inv.components != old.components
@@ -1625,13 +1635,17 @@ impl Scene {
         if let Some(prev_map) = prev {
             for (name, cur) in &invs {
                 if let Some(old) = prev_map.get(name) {
-                    let dv = cur.volume - old.volume;
+                    let dv = observed_volume_delta(old.volume, cur.volume);
                     let df = cur.faces as i64 - old.faces as i64;
-                    if dv.abs() > 1e-4 || df != 0 {
-                        diff_parts.push(format!("{name}: vol {dv:+.3} -> {:.3} | F {df:+}", cur.volume));
+                    if dv != 0.0 || df != 0 {
+                        diff_parts.push(format!(
+                            "{name}: vol {:+} -> {} | F {df:+}",
+                            DisplayVolume(dv),
+                            DisplayVolume(cur.volume)
+                        ));
                     }
                 } else {
-                    diff_parts.push(format!("+{name} (vol={:.3})", cur.volume));
+                    diff_parts.push(format!("+{name} (vol={})", DisplayVolume(cur.volume)));
                 }
             }
             for old_name in prev_map.keys() {
@@ -1731,7 +1745,14 @@ impl Scene {
             scene_bounds.include(entry.bounds.min);
             scene_bounds.include(entry.bounds.max);
         }
-        let margin = opts.grazing_ratio * scene_bounds.size().len().max(1e-9);
+        // `DISJOINT` reporting has to look at every pair the budget allows, so it disables the
+        // near-window prune instead of silently listing only the pairs that happened to fall in it.
+        let margin = if opts.report_disjoint {
+            f64::INFINITY
+        } else {
+            opts.contact_tolerance
+                .map_or(opts.grazing_ratio * scene_bounds.size().len().max(1e-9), |t| t.max(1e-12))
+        };
         let mut contacts = Vec::new();
         // Preserve the previous maximum of 64 choose 2 comparisons on dense scenes.
         let mut remaining = 2016;
@@ -1758,8 +1779,9 @@ impl Scene {
                 } else {
                     (b.name, a.name)
                 };
-                let (kind, dist) = classify_contact(a.mesh(), b.mesh(), opts.grazing_ratio);
-                if kind != ContactKind::Disjoint {
+                let (kind, dist) =
+                    classify_contact(a.mesh(), b.mesh(), opts.grazing_ratio, opts.contact_tolerance);
+                if kind != ContactKind::Disjoint || opts.report_disjoint {
                     contacts.push(PartContact {
                         a: na.into(),
                         b: nb.into(),

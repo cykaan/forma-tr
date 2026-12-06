@@ -36,6 +36,34 @@ fn make_glb(json_str: &str, bin: &[u8]) -> Vec<u8> {
 }
 
 #[test]
+fn glb_import_respects_a_scene_without_mesh_instances() {
+    let positions = [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+        .into_iter()
+        .flat_map(f32::to_le_bytes)
+        .collect::<Vec<_>>();
+    let mesh = r#"
+        "asset": {"version":"2.0"},
+        "buffers": [{"byteLength":36}],
+        "bufferViews": [{"buffer":0,"byteLength":36}],
+        "accessors": [{"bufferView":0,"componentType":5126,"count":3,
+                       "type":"VEC3","min":[0,0,0],"max":[1,1,0]}],
+        "meshes": [{"primitives":[{"attributes":{"POSITION":0}}]}]"#;
+    let nodes = r#""nodes":[{"mesh":0,"translation":[4,0,0]},{"name":"marker"}]"#;
+    let scenes = r#""scenes":[{"nodes":[0]},{},{"nodes":[1]}]"#;
+    let import = |fields: &[&str]| {
+        let json = format!("{{{}}}", fields.join(","));
+        read_glb_bytes(&make_glb(&json, &positions))
+    };
+    for selected in [r#""scene":1"#, r#""scene":2"#] {
+        let err = import(&[mesh, nodes, scenes, selected]).unwrap_err();
+        assert_eq!(err, "selected GLB scene contains no triangle meshes");
+    }
+    assert_eq!(import(&[mesh, nodes, scenes]).unwrap().aabb().min.x, 4.0);
+    assert_eq!(import(&[mesh, nodes]).unwrap().aabb().min.x, 4.0);
+    assert_eq!(import(&[mesh]).unwrap().aabb().min.x, 0.0);
+}
+
+#[test]
 fn uv_unwrap_terminates_for_over_400_charts_and_nan_margin() {
     let mut s = Scene::new();
     let obs = eval_script(
@@ -73,6 +101,24 @@ fn glb_overflow_and_obj_isize_min_return_clean_err() {
 
     let obj_min = format!("v 0 0 0\nv 1 0 0\nv 0 1 0\nf {} -2 -1\n", isize::MIN);
     assert!(read_obj_bytes(obj_min.as_bytes()).is_err());
+}
+
+#[test]
+fn glb_import_ignores_base_color_alpha_for_opaque_materials() {
+    let positions = [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+    let bin: Vec<u8> = positions.into_iter().flat_map(f32::to_le_bytes).collect();
+    for (alpha_mode, alpha) in [("", 1.0), (r#""alphaMode":"OPAQUE","#, 1.0), (r#""alphaMode":"BLEND","#, 0.5)] {
+        let doc = r#"{
+            "asset":{"version":"2.0"}, "scene":0, "scenes":[{"nodes":[0]}], "nodes":[{"mesh":0}],
+            "buffers":[{"byteLength":36}], "bufferViews":[{"buffer":0,"byteLength":36}],
+            "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],
+            "meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0}]}],
+            "materials":[{ALPHA_MODE"pbrMetallicRoughness":{"baseColorFactor":[1,0,0,0.5]}}]
+        }"#.replace("ALPHA_MODE", alpha_mode);
+        let mesh = read_glb_bytes(&make_glb(&doc, &bin)).unwrap();
+        let mat = &mesh.materials[mesh.faces[0].mat_id as usize];
+        assert_eq!(mat.color[3], alpha, "material with {alpha_mode:?}");
+    }
 }
 
 #[test]
@@ -578,6 +624,28 @@ fn issue_116_lattice_mast_crossing_box_and_tube_beams() {
             inv.is_valid_solid() && inv.genus == expected_genus && !has_self_intersections(mast),
             "tube mast tiers={tiers} invalid: {inv:?}"
         );
+    }
+}
+
+#[test]
+fn glb_materials_use_the_gltf_defaults_for_omitted_pbr_factors() {
+    let positions = [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+    let bin: Vec<u8> = positions.into_iter().flat_map(f32::to_le_bytes).collect();
+    for (material, metallic, roughness) in [
+        ("{}", 1.0, 1.0),
+        (r#"{"pbrMetallicRoughness":{"metallicFactor":0.25}}"#, 0.25, 1.0),
+        (r#"{"pbrMetallicRoughness":{"roughnessFactor":0.5}}"#, 1.0, 0.5),
+    ] {
+        let doc = r#"{
+            "asset":{"version":"2.0"}, "scene":0, "scenes":[{"nodes":[0]}], "nodes":[{"mesh":0}],
+            "buffers":[{"byteLength":36}], "bufferViews":[{"buffer":0,"byteLength":36}],
+            "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],
+            "meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0}]}], "materials":[MATERIAL]
+        }"#.replace("MATERIAL", material);
+        let mesh = read_glb_bytes(&make_glb(&doc, &bin)).unwrap();
+        let mat = &mesh.materials[mesh.faces[0].mat_id as usize];
+        assert_eq!(mat.color, [1.0; 4]);
+        assert_eq!((mat.metallic, mat.roughness), (metallic, roughness));
     }
 }
 

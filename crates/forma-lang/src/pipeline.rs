@@ -176,6 +176,10 @@ fn tokenize(src: &str) -> Result<Vec<(Tok, usize)>, String> {
                 }
                 let s: String = chars[start..i].iter().collect();
                 let v: f64 = s.parse().map_err(|_| format!("line {line}: invalid number '{s}'"))?;
+                // `1e999` parses fine but overflows to inf, which would leak into geometry and exports.
+                if !v.is_finite() {
+                    return Err(format!("line {line}: non-finite number '{s}' (out of range)"));
+                }
                 out.push((Tok::Num(v), line));
             }
             c if c.is_ascii_alphabetic() || c == '_' => {
@@ -330,12 +334,53 @@ fn hash01(i: f64, seed: i64) -> f64 {
     (h >> 11) as f64 / (1u64 << 53) as f64
 }
 
+/// Orients a z-axis primitive (cyl/cone/pipe) along `axis=` x, y or z in any case (default z).
+/// Any other value is an error, never a silent z.
+fn orient_along_axis(m: &mut PolyMesh, axis: Option<&Val>, ctx: &str) -> Result<(), String> {
+    match axis {
+        None => {}
+        Some(Val::Str(s)) => match s.to_lowercase().as_str() {
+            "x" => m.rotate_deg(0.0, 90.0, 0.0),
+            "y" => m.rotate_deg(90.0, 0.0, 0.0),
+            "z" => {}
+            _ => return Err(format!("{ctx}: invalid axis '{s}' (use x, y, z)")),
+        },
+        // A bare x, y or z that names a variable or part arrives here as that value.
+        Some(v) => {
+            let got = match v {
+                Val::Num(n) => n.to_string(),
+                Val::Bool(b) => b.to_string(),
+                Val::List(_) => "a list".into(),
+                _ => "a mesh".into(),
+            };
+            return Err(format!("{ctx}: invalid axis: got {got}, not x, y or z (quote the axis if a variable or part has that name)"));
+        }
+    }
+    Ok(())
+}
+
 fn check_finite(v: f64, ctx: &str) -> Result<f64, String> {
     if v.is_finite() {
         Ok(v)
     } else {
         Err(format!("{ctx}: non-finite numeric result ({v})"))
     }
+}
+
+/// The axis of radial and deform, given by keyword or position: z when absent, else the first
+/// letter of a string, as mirror and align read it; the kernel refuses a letter other than x, y or
+/// z. Any other value used to mean z.
+fn axis_letter(v: Option<&Val>, ctx: &str) -> Result<char, String> {
+    let got = match v {
+        None => return Ok('z'),
+        Some(Val::Str(s)) => return s.chars().next().ok_or_else(|| format!("{ctx}: invalid axis '' (use x, y, z)")),
+        // A bare x, y or z that names a variable or part arrives here as that value.
+        Some(Val::Num(n)) => n.to_string(),
+        Some(Val::Bool(b)) => b.to_string(),
+        Some(Val::List(_)) => "a list".to_string(),
+        Some(Val::Mesh(_)) => "a mesh".to_string(),
+    };
+    Err(format!("{ctx}: invalid axis: got {got}, not x, y or z (quote the axis if a variable or part has that name)"))
 }
 
 fn edit_distance(a: &str, b: &str) -> usize {
@@ -466,6 +511,19 @@ fn check_positional_count(n: usize, max: Option<usize>, allowed_kw: Option<&[&st
         _ => String::new(),
     };
     Err(format!("{ctx}: takes at most {max} positional argument(s), got {n}{kws}"))
+}
+
+/// `slots` names the parameter each positional argument fills, in order. Fails when there are more
+/// positional arguments than slots, or when a filled slot's parameter is also given by keyword. Such
+/// an argument used to be ignored: deform("curve", path=p, "x") warped along z.
+fn check_positional_slots(n: usize, slots: &[&str], kw: &HashMap<String, Val>, ctx: &str) -> Result<(), String> {
+    if n > slots.len() {
+        return Err(format!("{ctx}: takes at most {} positional argument(s) ({}), got {n}", slots.len(), slots.join(", ")));
+    }
+    match slots[..n].iter().find(|s| kw.contains_key(**s)) {
+        Some(s) => Err(format!("{ctx}: parameter '{s}' passed both positionally and by keyword (positional order: {})", slots.join(", "))),
+        None => Ok(()),
+    }
 }
 
 const CALL_NAMES: &[&str] = &[
@@ -1715,7 +1773,7 @@ impl<'a> Parser<'a> {
                 let u = hash01(i, seed);
                 return Ok(Val::Num(check_finite(lo + (hi - lo) * u, &ctx)?));
             }
-            "deg" => return Ok(Val::Num(get_num(0, "x", None)?.to_degrees())),
+            "deg" => return Ok(Val::Num(check_finite(get_num(0, "x", None)?.to_degrees(), "deg")?)),
             "rad" => return Ok(Val::Num(get_num(0, "x", None)?.to_radians())),
             "bezier" => {
                 let ctrl = kw.get("points").or_else(|| kw.get("pts")).or_else(|| pos.first())
@@ -2103,16 +2161,7 @@ impl<'a> Parser<'a> {
                 let segs = whole_count(get_num_any(2, &["segs", "segments", "sides"], Some(32.0))?, &ctx)?;
                 warn_if_clamped(self.scene, "cyl", "segs", segs, 3, 128);
                 let mut m = forma_core::primitives::make_cylinder(r, h, segs, op_id);
-                let axis = kw
-                    .get("axis")
-                    .or_else(|| pos.get(3))
-                    .and_then(|v| v.as_str(&ctx).ok())
-                    .unwrap_or("z");
-                match axis.to_lowercase().as_str() {
-                    "x" => m.rotate_deg(0.0, 90.0, 0.0),
-                    "y" => m.rotate_deg(90.0, 0.0, 0.0),
-                    _ => {}
-                }
+                orient_along_axis(&mut m, kw.get("axis").or_else(|| pos.get(3)), &ctx)?;
                 m
             }
             "cone" | "frustum" => {
@@ -2125,13 +2174,7 @@ impl<'a> Parser<'a> {
                 let segs = whole_count(get_num_any(3, &["segs", "segments"], Some(32.0))?, &ctx)?;
                 warn_if_clamped(self.scene, "cone", "segs", segs, 3, 128);
                 let mut m = forma_core::primitives::make_cone(r0, r1, h, segs, op_id);
-                if let Some(ax) = kw.get("axis").and_then(|v| v.as_str(&ctx).ok()) {
-                    match ax.to_lowercase().as_str() {
-                        "x" => m.rotate_deg(0.0, 90.0, 0.0),
-                        "y" => m.rotate_deg(90.0, 0.0, 0.0),
-                        _ => {}
-                    }
-                }
+                orient_along_axis(&mut m, kw.get("axis"), &ctx)?;
                 m
             }
             "sphere" => {
@@ -2227,16 +2270,7 @@ impl<'a> Parser<'a> {
                 warn_if_clamped(self.scene, "pipe", "segs", segs, 6, 128);
                 let mut m = forma_core::primitives::make_pipe(r_out, r_in, h, segs, op_id)
                     .map_err(|e| format!("{ctx}: {e}"))?;
-                let axis = kw
-                    .get("axis")
-                    .or_else(|| pos.get(4))
-                    .and_then(|v| v.as_str(&ctx).ok())
-                    .unwrap_or("z");
-                match axis.to_lowercase().as_str() {
-                    "x" => m.rotate_deg(0.0, 90.0, 0.0),
-                    "y" => m.rotate_deg(90.0, 0.0, 0.0),
-                    _ => {}
-                }
+                orient_along_axis(&mut m, kw.get("axis").or_else(|| pos.get(4)), &ctx)?;
                 m
             }
             "loft" => {
@@ -2668,7 +2702,8 @@ impl<'a> Parser<'a> {
                 Ok(mesh)
             }
             "align" => {
-                let ax = kw.get("axis").or_else(|| pos.first()).ok_or(format!("{ctx}: missing axis"))?.as_str(&ctx)?.chars().next().unwrap_or('z');
+                let ax = kw.get("axis").or_else(|| pos.first()).ok_or(format!("{ctx}: missing axis"))?.as_str(&ctx)?
+                    .chars().next().ok_or_else(|| format!("{ctx}: invalid axis '' (use x, y, z)"))?;
                 let mode = kw.get("mode").or_else(|| pos.get(1)).map(|v| v.as_str(&ctx)).transpose()?.unwrap_or("min");
                 let val = kw.get("val").or_else(|| kw.get("to")).or_else(|| pos.get(2)).map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(0.0);
                 forma_core::spatial::align_mesh(&mut mesh, ax, mode, val).map_err(|e| format!("{ctx}: {e}"))?;
@@ -2800,7 +2835,8 @@ impl<'a> Parser<'a> {
                 Ok(mesh)
             }
             "mirror" => {
-                let ax = pos.first().or_else(|| kw.get("axis")).ok_or(format!("{ctx}: missing axis"))?.as_str(&ctx)?.chars().next().unwrap_or('x');
+                let ax = pos.first().or_else(|| kw.get("axis")).ok_or(format!("{ctx}: missing axis"))?.as_str(&ctx)?
+                    .chars().next().ok_or_else(|| format!("{ctx}: invalid axis '' (use x, y, z)"))?;
                 let u = kw.get("union").or_else(|| pos.get(1)).map(|v| v.as_bool(&ctx)).transpose()?.unwrap_or(true);
                 forma_core::ops::mirror_mesh(&mesh, ax, u, op_id).map_err(|e| format!("{ctx}: {e}"))
             }
@@ -2818,10 +2854,7 @@ impl<'a> Parser<'a> {
                     None => (None, None),
                 };
                 let radius = kw.get("r").or_else(|| kw.get("radius")).or(pos_r).map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(0.0);
-                let axis = match kw.get("axis") {
-                    Some(v) => v.as_str(&ctx)?.chars().next().unwrap_or('z'),
-                    None => 'z',
-                };
+                let axis = axis_letter(kw.get("axis"), &ctx)?;
                 let u = kw.get("union").or(pos_u).map(|v| v.as_bool(&ctx)).transpose()?.unwrap_or(true);
                 forma_core::ops::array_radial_ex_bounded(&mesh, cnt, radius, axis, u, self.scene.max_faces_per_part, op_id).map_err(|e| format!("{ctx}: {e}"))
             }
@@ -2852,12 +2885,24 @@ impl<'a> Parser<'a> {
             "deform" => {
                 let mode = kw.get("mode").or_else(|| pos.first())
                     .ok_or(format!("{ctx}: missing deform mode (bend|twist|taper|curve|lattice)"))?.as_str(&ctx)?;
+                // The parameter each positional argument fills, as the arms below read them: the 3rd is
+                // the angle for bend and twist and the factor for taper. Any other mode is left unchecked
+                // so that deform_simple reports it as unknown.
+                let slots: Option<&[&str]> = match mode.to_lowercase().as_str() {
+                    "curve" => Some(&["mode", "path", "axis"]),
+                    "lattice" => Some(&["mode", "corners"]),
+                    "bend" | "twist" => Some(&["mode", "axis", "angle"]),
+                    "taper" => Some(&["mode", "axis", "factor"]),
+                    _ => None,
+                };
+                if let Some(slots) = slots {
+                    check_positional_slots(pos.len(), slots, &kw, &ctx)?;
+                }
                 match mode.to_lowercase().as_str() {
                     "curve" => {
                         let path = kw.get("path").or_else(|| pos.get(1))
                             .ok_or(format!("{ctx}: deform('curve') missing path=[(x,y,z),...]"))?.as_vec3_list(&ctx)?;
-                        let axis = kw.get("axis").or_else(|| pos.get(2))
-                            .and_then(|v| v.as_str(&ctx).ok()).and_then(|s| s.chars().next()).unwrap_or('z');
+                        let axis = axis_letter(kw.get("axis").or_else(|| pos.get(2)), &ctx)?;
                         forma_core::deform::deform_curve(&mesh, &path, axis, op_id).map_err(|e| format!("{ctx}: {e}"))
                     }
                     "lattice" => {
@@ -2869,8 +2914,7 @@ impl<'a> Parser<'a> {
                         forma_core::deform::deform_lattice(&mesh, &corners, op_id).map_err(|e| format!("{ctx}: {e}"))
                     }
                     _ => {
-                        let axis = kw.get("axis").or_else(|| pos.get(1))
-                            .and_then(|v| v.as_str(&ctx).ok()).and_then(|s| s.chars().next()).unwrap_or('z');
+                        let axis = axis_letter(kw.get("axis").or_else(|| pos.get(1)), &ctx)?;
                         let angle = kw.get("angle").or_else(|| pos.get(2)).map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(45.0);
                         let factor = kw.get("factor").or_else(|| pos.get(2)).map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(0.5);
                         let subdivs = whole_count(kw.get("subdivs").map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(0.0), &ctx)?;

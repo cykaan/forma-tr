@@ -25,7 +25,7 @@ fn print_help() {
          \n\
          USAGE:\n\
            forma eval [--scene] [--out FILE] [--render PNG] [--view VIEW] [--size 512] [--draw SVG] [--unit UNIT] [--strict|--no-strict] [--max-faces N] [--no-fs] [--allow-import-dir DIR] [--critique] [--raw-box] [--json] [--dialect pipe|compact] [file|-]\n\
-           forma lint [--unit UNIT] [--strict|--no-strict] [--no-fs] [--allow-import-dir DIR] [--raw-box] [--json] [--dialect pipe|compact] [file|-]\n\
+           forma lint [--unit UNIT] [--strict|--no-strict] [--no-fs] [--allow-import-dir DIR] [--raw-box] [--contact-tolerance LEN] [--report-disjoint] [--json] [--dialect pipe|compact] [file|-]\n\
            forma render [--scene] [--no-fs] [--allow-import-dir DIR] [--size 512] [--view quad|front|back|right|left|top|iso] --out preview.png [file|-]\n\
            forma draw [--scene] [--no-fs] [--allow-import-dir DIR] --out blueprint.svg [file|-]\n\
            forma inspect [--unit m|cm|mm|um|in|ft] [--yup|--no-yup] [--json] <file.(glb|obj|stl)>\n\
@@ -45,6 +45,8 @@ fn print_help() {
            --strict/--no-strict  Enforce watertight manifold geometry (default: --strict)\n\
            --max-faces N         Face budget per imported mesh/part (default 2000000; env FORMA_MAX_FACES)\n\
            --critique            Run deterministic craftsmanship lint & assembly contact checks\n\
+           --contact-tolerance L Absolute NEAR_GAP window in model units (default: 5e-4 * scene diagonal)\n\
+           --report-disjoint     Also list DISJOINT pairs in the contact graph\n\
            --json                Emit machine-readable JSON observation to stdout\n\
          \n\
          EXAMPLES:\n\
@@ -187,7 +189,9 @@ fn main() {
             };
             let path = PathBuf::from(&path_str);
             let t0 = std::time::Instant::now();
-            match forma_core::import::import_mesh_with_opts(&path, yup) {
+            let mut scene = Scene::new();
+            scene.unit = unit;
+            match scene.load_asset_mesh_with_opts(&path_str, yup) {
                 Ok(mesh) => {
                     let inv = MeshInvariants::compute(&mesh);
                     let feats = forma_core::features::extract_features(&mesh);
@@ -246,6 +250,8 @@ fn main() {
     let mut fs_import_root: Option<PathBuf> = None;
     let mut critique = is_lint_cmd;
     let mut include_raw_box = false;
+    let mut contact_tolerance: Option<f64> = None;
+    let mut report_disjoint = false;
     let mut as_json = false;
     let mut export_scene = false;
     let mut out_path: Option<PathBuf> = None;
@@ -368,6 +374,27 @@ fn main() {
                 include_raw_box = true;
                 i += 1;
             }
+            "--contact-tolerance" => {
+                if i + 1 >= args.len() {
+                    eprintln!("ERR: --contact-tolerance requires a length in model units");
+                    process::exit(2);
+                }
+                match args[i + 1].parse::<f64>() {
+                    Ok(t) if t.is_finite() && t > 0.0 => contact_tolerance = Some(t),
+                    _ => {
+                        eprintln!(
+                            "ERR: --contact-tolerance must be a positive finite length (got '{}')",
+                            args[i + 1]
+                        );
+                        process::exit(2);
+                    }
+                }
+                i += 2;
+            }
+            "--report-disjoint" => {
+                report_disjoint = true;
+                i += 1;
+            }
             "--json" => {
                 as_json = true;
                 i += 1;
@@ -476,6 +503,8 @@ fn main() {
             let lint_report = if critique {
                 let opts = LintOptions {
                     include_raw_box,
+                    contact_tolerance,
+                    report_disjoint,
                     ..Default::default()
                 };
                 Some(scene.lint(opts))
