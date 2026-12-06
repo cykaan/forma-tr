@@ -242,7 +242,9 @@ fn parse_prim(
             "ax" => {
                 idx += 1;
                 match tokens.get(idx) {
-                    Some(t) if is_axis_tok(t) => axis = t.chars().next().unwrap(),
+                    Some(t) if is_axis_tok(t) => {
+                        axis = t.chars().next().expect("axis token is non-empty");
+                    }
                     Some(t) => return Err(format!("line {line}: ax: invalid axis '{t}' (usage: ax x|y|z)")),
                     None => return Err(format!("line {line}: ax requires x|y|z")),
                 }
