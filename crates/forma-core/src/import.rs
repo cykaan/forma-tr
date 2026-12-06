@@ -52,11 +52,14 @@ fn ensure_outward_winding_if_closed(mesh: &mut PolyMesh) {
 }
 
 fn weld_key(v: Vec3) -> (i64, i64, i64) {
-    (
-        (v.x * 1e5).round() as i64,
-        (v.y * 1e5).round() as i64,
-        (v.z * 1e5).round() as i64,
-    )
+    weld_key_cell(v, WELD_CELL)
+}
+
+/// Grid size for welding imported vertices, in file units.
+const WELD_CELL: f64 = 1e-5;
+
+fn weld_key_cell(v: Vec3, cell: f64) -> (i64, i64, i64) {
+    ((v.x / cell).round() as i64, (v.y / cell).round() as i64, (v.z / cell).round() as i64)
 }
 
 /// Import a Wavefront `.obj` mesh from bytes (supports `v`, `f`, `v/vt/vn`, negative indices, n-gons).
@@ -587,6 +590,41 @@ fn read_glb_geometry(
         }
     }
 
+    // GLB positions are always meters, so a part modelled in millimetres arrives 1000x smaller:
+    // the fixed 10 µm weld grid would merge distinct corners of fine detail (small text, watch
+    // parts) and break the solid. Shrink the grid with the scene when it is smaller than a meter,
+    // using each POSITION accessor's required min/max under its node transform; larger scenes
+    // keep the usual grid.
+    let mut extent = 0.0f64;
+    for (mesh_idx, world_m, _) in &mesh_instances {
+        let prims = meshes_arr.get(*mesh_idx).and_then(|m| m.get("primitives")).and_then(|v| v.as_array());
+        for prim in prims.into_iter().flatten() {
+            let acc = prim
+                .get("attributes")
+                .and_then(|a| a.get("POSITION"))
+                .and_then(|v| v.as_u64())
+                .and_then(|i| accessors.get(i as usize));
+            let bound = |key: &str| -> Option<Vec3> {
+                let a = acc?.get(key)?.as_array()?;
+                Some(Vec3::new(a.first()?.as_f64()?, a.get(1)?.as_f64()?, a.get(2)?.as_f64()?))
+            };
+            let (Some(lo), Some(hi)) = (bound("min"), bound("max")) else {
+                extent = f64::INFINITY; // unknown size: keep the usual grid
+                continue;
+            };
+            for k in 0..8 {
+                let c = Vec3::new(
+                    if k & 1 == 0 { lo.x } else { hi.x },
+                    if k & 2 == 0 { lo.y } else { hi.y },
+                    if k & 4 == 0 { lo.z } else { hi.z },
+                );
+                let w = mat4_transform_pt(world_m, c);
+                extent = extent.max(w.x.abs()).max(w.y.abs()).max(w.z.abs());
+            }
+        }
+    }
+    let weld_cell = if extent.is_finite() && extent > 0.0 { (extent * WELD_CELL).min(WELD_CELL) } else { WELD_CELL };
+
     let mut out = PolyMesh::new();
     let mut weld: HashMap<(i64, i64, i64), usize> = HashMap::new();
     let mut mat_map: HashMap<usize, u16> = HashMap::new();
@@ -657,7 +695,7 @@ fn read_glb_geometry(
                 } else {
                     wp_raw
                 };
-                let vi = *weld.entry(weld_key(wp)).or_insert_with(|| out.add_vert(wp));
+                let vi = *weld.entry(weld_key_cell(wp, weld_cell)).or_insert_with(|| out.add_vert(wp));
                 local_v.push(vi);
             }
 
