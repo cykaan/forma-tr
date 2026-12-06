@@ -16,8 +16,11 @@
 > - Düzeltmeler: GLB malzeme kaybı (#187), kesit halka sayısı (#186), içe göçük yüz dışa aktarımı (#183), `--json` hata çıktısı (#189), SVG çizimlerde eğri yüzeyler (#188), bevel'de malzeme kaybı (#173), simetri ve duvar kalınlığı ölçümü (#185).
 > - Işık ve kameralar `load_scene` ile geri yükleniyor; pah kırma (bevel) kapalı parçayı artık açmıyor; yoğun modellerde birleştirme çatlağı kapanıyor.
 > - Büyük modeller: 200.000 yerine 2.000.000 üçgene kadar model açılabiliyor (ayarlanabilir: `--max-faces`). Sınırı aşan dosyalar "dosya bozuk" yerine "model çok büyük" hatası veriyor.
+> - Düzeltme: milimetre ölçekli küçük parçalar (ör. 1 mm yazı) .glb'den geri okunurken bozulmuyor (orijinale öneri #283).
+> - Düzeltme: ucu duvar kalınlığından ince parçalarda `shell` artık ters dönmüş iç duvar üretmiyor, açık bir hata veriyor (#284).
+> - Güncel Forma ile eşit: STEP (CAD) B-Rep dışa aktarma, `inspect --unit`, eksen denetimleri ve orijinale kabul edilen düzeltmelerimiz (#201, #204, #207, #243, #244) dahil.
 >
-> **Boyut hedefi:** komut satırı programı en fazla 3 MB (şu an 2,43 MB; orijinal belgelerdeki ~1,7 MB değeri Forma-TR için geçerli değil).
+> **Boyut hedefi:** komut satırı programı en fazla 3 MB (şu an 2,64 MB; orijinal belgelerdeki ~1,7 MB değeri Forma-TR için geçerli değil).
 >
 > Orijinal belgeler aşağıda değiştirilmeden duruyor.
 
