@@ -453,22 +453,6 @@ fn orient_along_axis(m: &mut PolyMesh, axis: Option<&Val>, ctx: &str) -> Result<
     Ok(())
 }
 
-/// SplitMix64 finalizer: a fast, well-mixed 64-bit hash.
-fn splitmix64(mut z: u64) -> u64 {
-    z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
-}
-
-/// Stateless seeded pseudo-random value in [0, 1): the same (i, seed) always gives the same
-/// number on every platform, so re-evaluation, undo and rollback never change a script's output.
-fn hash01(i: f64, seed: i64) -> f64 {
-    let i = if i == 0.0 { 0.0 } else { i }; // treat -0.0 as 0.0
-    let h = splitmix64(splitmix64(i.to_bits()) ^ (seed as u64).wrapping_mul(0xD6E8_FEB8_6659_FD93));
-    (h >> 11) as f64 / (1u64 << 53) as f64
-}
-
 fn check_finite(v: f64, ctx: &str) -> Result<f64, String> {
     if v.is_finite() {
         Ok(v)
