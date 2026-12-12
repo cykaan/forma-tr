@@ -170,9 +170,7 @@ fn parse_prim(
             let maj = parse_f(tokens[idx], line)?;
             let min = parse_f(tokens[idx + 1], line)?;
             idx += 2;
-            if !maj.is_finite() || !min.is_finite() || maj <= 1e-9 || min <= 1e-9 {
-                return Err(format!("line {line}: torus requires positive major and minor radii"));
-            }
+            sculta_core::primitives::validate_torus_radii(maj, min).map_err(|e| format!("line {line}: {e}"))?;
             sculta_core::primitives::make_torus(maj, min, 32, 16, op_id)
         }
         "rev" => {
@@ -333,6 +331,10 @@ fn is_prim_kw(tok: &str) -> bool {
 }
 
 pub fn eval_compact(scene: &mut Scene, src: &str) -> Result<(), String> {
+    crate::eval_script(scene, crate::Dialect::Compact, src).map(|_| ())
+}
+
+pub(crate) fn eval_compact_inner(scene: &mut Scene, src: &str) -> Result<(), String> {
     let mut stmts = 0usize;
     for (li, raw_line) in src.lines().enumerate() {
         let line = li + 1;

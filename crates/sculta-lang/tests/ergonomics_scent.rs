@@ -189,3 +189,31 @@ pins = cyl(0.2, 1.0, segs=16, at=pts)";
     let limit_ms = if cfg!(debug_assertions) { 3000.0 } else { 500.0 };
     assert!(dt_ms < limit_ms, "30 disjoint at=[...] primitives took {dt_ms:.2}ms (limit {limit_ms:.1}ms)");
 }
+
+#[test]
+fn issue_395_diagnostics_identify_the_part_parameter_and_scope() {
+    let mut s_diag = Scene::new();
+    let bevel_obs = eval_script(
+        &mut s_diag,
+        Dialect::Pipe,
+        "width = 0.8\nbolt = box(1, 1, 1) | bevel(all, width)",
+    )
+    .unwrap();
+    let warn_text = bevel_obs.warnings.join("\n");
+    assert!(
+        warn_text.contains("line 2 ('bolt'): bevel: width=0.8 clamped to"),
+        "expected line & part in bevel warning: {warn_text}"
+    );
+
+    let gear_err = eval_script(&mut s_diag, Dialect::Pipe, "g = gear(0.3, m=0.1, h=0.2)").unwrap_err();
+    assert!(
+        gear_err.contains("teeth (z)") && !gear_err.contains("levels"),
+        "gear error should name teeth (z): {gear_err}"
+    );
+
+    let local_err = eval_script(&mut s_diag, Dialect::Pipe, "x = box(1, 1, 1) | add(_g1)").unwrap_err();
+    assert!(
+        local_err.contains("unknown identifier '_g1'") && local_err.contains("local to a single eval"),
+        "local '_' identifier should explain scope: {local_err}"
+    );
+}

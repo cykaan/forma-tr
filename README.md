@@ -111,6 +111,23 @@ sculta render --out preview.png script.sculta               # 4-view studio PNG 
 sculta draw --out blueprint.svg script.sculta               # dimensioned vector engineering blueprint
 ```
 
+When a Boolean result depends on shifting the tool, strict evaluation rolls back
+with `SCULTA_BOOLEAN_APPROXIMATE`. The CLI defaults to strict mode, exits with
+code 3 and writes no output for that operation.
+
+Use `--no-strict` or a session with `strict: false` to inspect the result. The
+warning reports the largest measured movement of a tool vertex in model units.
+Output error can be larger. Check `boolean_approximate` in eval or lint JSON,
+or `asset.extras.boolean_approximate` in a GLB. The flag covers the entire
+scene, including exports of unaffected parts. To resume strict evaluation and
+export, undo the shifted operation, restore a clean checkpoint or reset the scene.
+
+HTTP binary responses and the JavaScript one-shot helpers `exportMesh`,
+`renderPng` and `drawSvg` reject known approximations even in permissive mode.
+Request HTTP `format=json` to read the warning. In JavaScript, review the
+observation from `session.eval(code, { strict: false })` before calling
+`session.exportBytes(...)` or `session.exportSceneBytes(...)`.
+
 ---
 
 ## npm Package (`sculta-3d`)

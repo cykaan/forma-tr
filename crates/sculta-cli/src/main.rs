@@ -50,7 +50,7 @@ fn print_help() {
          KEY OPTIONS:\n\
            --scene               Export/render/draw ALL named parts together\n\
                                  (default without --scene exports ONLY the last-modified part)\n\
-           --out, -o FILE        Export mesh (.glb, .obj, .stl, .3mf, .step, .blend)\n\
+           --out, -o FILE        Write a mesh or PNG. Repeat or separate paths with commas for eval and lint.\n\
            --render PNG          Render studio preview PNG (combine with --scene for full assembly)\n\
            --view VIEW           Preview angle: quad|front|back|right|left|top|iso (default: quad)\n\
            --size PX             Preview PNG size in pixels (default: 512)\n\
@@ -58,7 +58,7 @@ fn print_help() {
                                  and ortho_height or fov_y_degrees)\n\
            --draw SVG            Emit 3-view orthographic blueprint SVG (combine with --scene for full assembly)\n\
            --unit, -u UNIT       Model unit: m|cm|mm|um|in|ft (default: m)\n\
-           --strict/--no-strict  Enforce watertight manifold geometry (default: --strict)\n\
+           --strict/--no-strict  Enforce watertight manifold geometry and reject perturbed Boolean results (default: --strict)\n\
            --critique            Run deterministic craftsmanship lint & assembly contact checks\n\
            --contact-tolerance L Absolute NEAR_GAP window in model units (default: 5e-4 * scene diagonal)\n\
            --report-disjoint     Also list DISJOINT pairs in the contact graph\n\
@@ -76,6 +76,23 @@ fn print_help() {
            2  Invalid CLI usage or flag\n\
            3  Strict manifold/invariant check failed"
     ));
+}
+
+// A following flag cannot be an option value. Leave negative numbers and "-" alone.
+fn option_value(args: &[String], i: usize) -> Option<&str> {
+    let value = args.get(i + 1)?;
+    if value.starts_with("--") || matches!(value.as_bytes(), [b'-', c] if c.is_ascii_alphabetic()) {
+        return None;
+    }
+    Some(value)
+}
+
+fn set_input_file(input: &mut Option<String>, arg: &str) {
+    if input.is_some() {
+        eprintln!("ERR: unexpected extra input file '{arg}' (only one script file is accepted)");
+        process::exit(2);
+    }
+    *input = Some(arg.to_string());
 }
 
 fn main() {
@@ -98,7 +115,7 @@ fn main() {
             while i < args.len() {
                 match args[i].as_str() {
                     "--dialect" | "-d" => {
-                        if i + 1 >= args.len() {
+                        if option_value(&args, i).is_none() {
                             eprintln!("ERR: --dialect requires value (pipe|compact)");
                             process::exit(2);
                         }
@@ -109,7 +126,7 @@ fn main() {
                         i += 2;
                     }
                     "--topic" | "-t" => {
-                        if i + 1 >= args.len() {
+                        if option_value(&args, i).is_none() {
                             eprintln!("ERR: --topic requires value (deform|curves|uv|remesh|scene)");
                             process::exit(2);
                         }
@@ -163,7 +180,7 @@ fn main() {
             while i < args.len() {
                 match args[i].as_str() {
                     "--unit" | "-u" => {
-                        if i + 1 >= args.len() {
+                        if option_value(&args, i).is_none() {
                             eprintln!("ERR: --unit requires value (m|cm|mm|um|in|ft)");
                             process::exit(2);
                         }
@@ -207,8 +224,28 @@ fn main() {
             let t0 = std::time::Instant::now();
             let mut scene = Scene::new();
             scene.unit = unit;
-            match scene.load_asset_mesh_with_opts(&path_str, yup) {
-                Ok(mesh) => {
+            // A GLB with several nodes is welded node by node, as `eval --scene` wrote it, so two
+            // parts that touch do not share a vertex and each node is checked on its own.
+            let is_glb = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("glb"));
+            let loaded = match is_glb.then(|| scene.load_glb_parts(&path_str, yup)) {
+                Some(Ok(parts)) => {
+                    let mut parts = parts.into_iter();
+                    let (name, mut mesh) = parts.next().expect("successful GLB import has a mesh");
+                    let mut invs = Vec::new();
+                    if !parts.as_slice().is_empty() {
+                        invs.push((name, MeshInvariants::compute(&mesh)));
+                        for (name, part) in parts {
+                            invs.push((name, MeshInvariants::compute(&part)));
+                            mesh.append_mesh(&part);
+                        }
+                    }
+                    Ok((mesh, invs))
+                }
+                // Helper-only GLBs have no visual nodes. Keep the original mesh import for them.
+                _ => scene.load_asset_mesh_with_opts(&path_str, yup).map(|mesh| (mesh, Vec::new())),
+            };
+            match loaded {
+                Ok((mesh, part_invs)) => {
                     let inv = MeshInvariants::compute(&mesh);
                     let feats = sculta_core::features::extract_features(&mesh);
                     let ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -216,24 +253,33 @@ fn main() {
                         .file_stem()
                         .and_then(|s| s.to_str())
                         .unwrap_or("mesh");
+                    // One line per node; the tags line is left out, it only repeats `imported`.
+                    let part_lines: String = part_invs
+                        .iter()
+                        .filter_map(|(n, i)| Some(format!("\n  {}", i.summary_line(n).lines().next()?)))
+                        .collect();
                     let text = format!(
-                        "OK [{ms:.2}ms]\n{}\n{}",
+                        "OK [{ms:.2}ms]\n{}{part_lines}\n{}",
                         inv.summary_line(name),
                         feats.summary(name, unit)
                     );
                     if as_json {
-                        write_stdout_line(
-                            &serde_json::json!({
-                                "ok": true,
-                                "elapsed_ms": ms,
-                                "part": name,
-                                "unit": unit.symbol(),
-                                "invariants": inv,
-                                "features": feats,
-                                "text": text,
-                            })
-                            .to_string(),
-                        );
+                        let mut report = serde_json::json!({
+                            "ok": true,
+                            "elapsed_ms": ms,
+                            "part": name,
+                            "unit": unit.symbol(),
+                            "invariants": inv,
+                            "features": feats,
+                            "text": text,
+                        });
+                        if !part_invs.is_empty() {
+                            report["parts"] = part_invs
+                                .iter()
+                                .map(|(n, i)| serde_json::json!({ "name": n, "invariants": i }))
+                                .collect();
+                        }
+                        write_stdout_line(&report.to_string());
                     } else {
                         write_stdout_line(&text);
                     }
@@ -272,7 +318,7 @@ fn main() {
     let mut report_disjoint = false;
     let mut as_json = false;
     let mut export_scene = false;
-    let mut out_path: Option<PathBuf> = None;
+    let mut out_paths: Vec<PathBuf> = Vec::new();
     let mut render_path: Option<PathBuf> = None;
     let mut draw_path: Option<PathBuf> = None;
     let mut render_size: usize = 512;
@@ -280,12 +326,21 @@ fn main() {
     let mut camera_path = None;
     let mut preset_option = false;
     let mut in_file: Option<String> = None;
+    let mut options_ended = false;
 
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
+            "--" if !options_ended => {
+                options_ended = true;
+                i += 1;
+            }
+            arg if options_ended => {
+                set_input_file(&mut in_file, arg);
+                i += 1;
+            }
             "--dialect" | "-d" => {
-                if i + 1 >= args.len() {
+                if option_value(&args, i).is_none() {
                     eprintln!("ERR: --dialect requires value (pipe|compact)");
                     process::exit(2);
                 }
@@ -296,7 +351,7 @@ fn main() {
                 i += 2;
             }
             "--unit" | "-u" => {
-                if i + 1 >= args.len() {
+                if option_value(&args, i).is_none() {
                     eprintln!("ERR: --unit requires value (m|cm|mm|um|in|ft)");
                     process::exit(2);
                 }
@@ -307,7 +362,7 @@ fn main() {
                 i += 2;
             }
             "--out" | "-o" => {
-                if i + 1 >= args.len() {
+                if option_value(&args, i).is_none() {
                     eprintln!("ERR: --out requires path");
                     process::exit(2);
                 }
@@ -316,12 +371,19 @@ fn main() {
                 } else if is_draw_cmd {
                     draw_path = Some(PathBuf::from(&args[i + 1]));
                 } else {
-                    out_path = Some(PathBuf::from(&args[i + 1]));
+                    for part in args[i + 1].split(',') {
+                        let p = part.trim();
+                        if p.is_empty() {
+                            eprintln!("ERR: --out list contains an empty path ('{}')", args[i + 1]);
+                            process::exit(2);
+                        }
+                        out_paths.push(PathBuf::from(p));
+                    }
                 }
                 i += 2;
             }
             "--render" => {
-                if i + 1 >= args.len() {
+                if option_value(&args, i).is_none() {
                     eprintln!("ERR: --render requires PNG path");
                     process::exit(2);
                 }
@@ -329,7 +391,7 @@ fn main() {
                 i += 2;
             }
             "--draw" => {
-                if i + 1 >= args.len() {
+                if option_value(&args, i).is_none() {
                     eprintln!("ERR: --draw requires SVG path");
                     process::exit(2);
                 }
@@ -337,7 +399,7 @@ fn main() {
                 i += 2;
             }
             "--camera" if is_render_cmd => {
-                camera_path = Some(PathBuf::from(args.get(i + 1).unwrap_or_else(|| {
+                camera_path = Some(PathBuf::from(option_value(&args, i).unwrap_or_else(|| {
                     eprintln!("ERR: --camera requires a JSON file");
                     process::exit(2)
                 })));
@@ -345,14 +407,14 @@ fn main() {
             }
             "--size" => {
                 preset_option = true;
-                if i + 1 >= args.len() {
+                if option_value(&args, i).is_none() {
                     eprintln!("ERR: --size requires pixel integer");
                     process::exit(2);
                 }
-                render_size = args[i + 1].parse().unwrap_or_else(|_| {
-                    eprintln!("ERR: invalid --size '{}': expected positive integer", args[i + 1]);
+                render_size = args[i + 1].parse::<u32>().unwrap_or_else(|_| {
+                    eprintln!("ERR: invalid --size '{}': expected positive integer up to 4294967295", args[i + 1]);
                     process::exit(2);
-                });
+                }) as usize;
                 if render_size == 0 {
                     eprintln!("ERR: invalid --size '0': expected positive integer");
                     process::exit(2);
@@ -361,7 +423,7 @@ fn main() {
             }
             "--view" => {
                 preset_option = true;
-                if i + 1 >= args.len() {
+                if option_value(&args, i).is_none() {
                     eprintln!("ERR: --view requires value (quad|front|back|right|left|top|iso)");
                     process::exit(2);
                 }
@@ -381,7 +443,7 @@ fn main() {
                 i += 1;
             }
             "--allow-import-dir" | "--fs-root" => {
-                if i + 1 >= args.len() {
+                if option_value(&args, i).is_none() {
                     eprintln!("ERR: {} requires a directory path", args[i]);
                     process::exit(2);
                 }
@@ -393,7 +455,7 @@ fn main() {
                 i += 1;
             }
             "--profile" => {
-                if i + 1 >= args.len() {
+                if option_value(&args, i).is_none() {
                     eprintln!("ERR: --profile requires value (general|mechanical|print)");
                     process::exit(2);
                 }
@@ -409,7 +471,7 @@ fn main() {
                 i += 1;
             }
             "--contact-tolerance" => {
-                if i + 1 >= args.len() {
+                if option_value(&args, i).is_none() {
                     eprintln!("ERR: --contact-tolerance requires a length in model units");
                     process::exit(2);
                 }
@@ -438,7 +500,7 @@ fn main() {
                 i += 1;
             }
             "--pivot" => {
-                if i + 1 >= args.len() {
+                if option_value(&args, i).is_none() {
                     eprintln!("ERR: --pivot requires value (origin|center|base)");
                     process::exit(2);
                 }
@@ -462,11 +524,7 @@ fn main() {
                 process::exit(2);
             }
             arg => {
-                if in_file.is_some() {
-                    eprintln!("ERR: unexpected extra input file '{arg}' (only one script file is accepted)");
-                    process::exit(2);
-                }
-                in_file = Some(arg.to_string());
+                set_input_file(&mut in_file, arg);
                 i += 1;
             }
         }
@@ -525,14 +583,19 @@ fn main() {
     }
 
     match eval_script_typed(&mut scene, dialect, &src) {
-        Ok(obs) => {
+        Ok(mut obs) => {
             let total_objs = scene.part_names().len() + scene.total_instance_count();
-            let wrote_any = out_path.is_some() || render_path.is_some() || draw_path.is_some();
+            let wrote_any = !out_paths.is_empty() || render_path.is_some() || draw_path.is_some();
             if !export_scene && wrote_any && total_objs > 1 {
                 let last = scene.last_part_name().unwrap_or("last");
-                eprintln!(
-                    "NOTE: scene has {total_objs} objects, but exported/rendered only the last part ('{last}') because --scene was not set. Pass --scene to export/render all {total_objs} objects together."
+                let note = format!(
+                    "scene has {total_objs} objects, but exported/rendered only the last part ('{last}') because --scene was not set. Pass --scene to export/render all {total_objs} objects together."
                 );
+                eprintln!("NOTE: {note}");
+                // A caller that reads only the JSON on stdout must see it too.
+                if as_json {
+                    obs.warnings.push(note);
+                }
             }
             if export_scene && wrote_any {
                 let helpers = scene.consumed_helper_names();
@@ -552,25 +615,24 @@ fn main() {
                 }
                 process::exit(1);
             };
-            if let Some(ref out) = out_path {
-                if export_scene {
+            for out in out_paths.iter().chain(render_path.iter()) {
+                if out.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")) {
+                    let res = if let Some(ref path) = camera_path {
+                        camera::render(&scene, export_scene, path, out)
+                    } else if export_scene {
+                        scene.render_preview_scene_view(out, render_size, &render_view)
+                    } else {
+                        scene.render_preview_view(out, None, render_size, &render_view)
+                    };
+                    if let Err(e) = res {
+                        fail_output(format!("render failed: {e}"));
+                    }
+                } else if export_scene {
                     if let Err(e) = scene.export_scene_path(out) {
                         fail_output(format!("scene export failed: {e}"));
                     }
                 } else if let Err(e) = scene.export(out, None) {
                     fail_output(format!("export failed: {e}"));
-                }
-            }
-            if let Some(ref png) = render_path {
-                let res = if let Some(ref path) = camera_path {
-                    camera::render(&scene, export_scene, path, png)
-                } else if export_scene {
-                    scene.render_preview_scene_view(png, render_size, &render_view)
-                } else {
-                    scene.render_preview_view(png, None, render_size, &render_view)
-                };
-                if let Err(e) = res {
-                    fail_output(format!("render failed: {e}"));
                 }
             }
             if let Some(ref svg) = draw_path {
@@ -595,12 +657,17 @@ fn main() {
             if is_lint_cmd {
                 let rep = lint_report.expect("is_lint_cmd forces critique = true");
                 if as_json {
-                    write_stdout_line(
-                        &serde_json::to_string(&rep)
-                            .expect("LintReport serialization is infallible"),
-                    );
+                    let mut value = serde_json::to_value(&rep).expect("LintReport serialization is infallible");
+                    if let Some(obj) = value.as_object_mut() {
+                        obj.insert("warnings".into(), serde_json::json!(obs.warnings));
+                        obj.insert("boolean_approximate".into(), serde_json::json!(obs.boolean_approximate));
+                    }
+                    write_stdout_line(&value.to_string());
                 } else {
                     write_stdout_line(&rep.full_text());
+                    for warning in &obs.warnings {
+                        eprintln!("WARN: {warning}");
+                    }
                 }
             } else if as_json {
                 if let Some(rep) = lint_report {

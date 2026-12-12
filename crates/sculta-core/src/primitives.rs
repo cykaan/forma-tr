@@ -108,6 +108,9 @@ pub fn make_cone(r_bot: f64, r_top: f64, height: f64, segs: usize, op_id: u32) -
         let fb = m.add_face(bot_rev, op_id, Some("bottom"));
         let sb = m.add_surface(AnalyticSurface::plane(Vec3::new(0.0, 0.0, -hz), -Vec3::Z));
         m.faces[fb].surface = Some(SurfaceRef::new(sb, true));
+        if m.faces.len() >= 64 {
+            m.add_certificates(true, true);
+        }
         return m;
     }
 
@@ -140,6 +143,9 @@ pub fn make_cone(r_bot: f64, r_top: f64, height: f64, segs: usize, op_id: u32) -
         let ft = m.add_face(top_f, op_id, Some("top"));
         let st = m.add_surface(AnalyticSurface::plane(Vec3::new(0.0, 0.0, hz), Vec3::Z));
         m.faces[ft].surface = Some(SurfaceRef::new(st, true));
+        if m.faces.len() >= 64 {
+            m.add_certificates(true, true);
+        }
         return m;
     }
 
@@ -194,6 +200,9 @@ pub fn make_cone(r_bot: f64, r_top: f64, height: f64, segs: usize, op_id: u32) -
     let ft = m.add_face(top_f, op_id, Some("top"));
     let st = m.add_surface(AnalyticSurface::plane(Vec3::new(0.0, 0.0, hz), Vec3::Z));
     m.faces[ft].surface = Some(SurfaceRef::new(st, true));
+    if m.faces.len() >= 64 {
+        m.add_certificates(true, true);
+    }
     m
 }
 
@@ -248,12 +257,29 @@ pub fn make_sphere(radius: f64, u_segs: usize, v_segs: usize, op_id: u32) -> Pol
             f.surface = Some(sr);
         }
     }
+    if m.faces.len() >= 64 {
+        m.add_certificates(true, true);
+    }
     m
 }
 
-/// Torus centered at origin lying in the XY plane.
+/// A solid ring needs a positive inner radius. With equal radii the tube
+/// pinches on the axis, and with a larger minor radius it intersects itself.
+pub fn validate_torus_radii(major: f64, minor: f64) -> Result<(), String> {
+    if !major.is_finite() || !minor.is_finite() || major <= 1e-9 || minor <= 1e-9 {
+        return Err(format!("torus requires positive major and minor radii (R={major}, r={minor})"));
+    }
+    if minor >= major {
+        return Err(format!(
+            "torus minor radius (r={minor}) must be less than the major radius (R={major})"
+        ));
+    }
+    Ok(())
+}
+
+/// Torus centered at the origin in the XY plane. Invalid radii yield an empty mesh.
 pub fn make_torus(major_r: f64, minor_r: f64, major_segs: usize, minor_segs: usize, op_id: u32) -> PolyMesh {
-    if !major_r.is_finite() || !minor_r.is_finite() || major_r <= 1e-9 || minor_r <= 1e-9 {
+    if validate_torus_radii(major_r, minor_r).is_err() {
         return PolyMesh::new();
     }
     let major_segs = major_segs.clamp(3, 96);
@@ -290,6 +316,9 @@ pub fn make_torus(major_r: f64, minor_r: f64, major_segs: usize, minor_segs: usi
         for f in &mut m.faces {
             f.surface = Some(sr);
         }
+    }
+    if m.faces.len() >= 64 {
+        m.add_certificates(major_r > minor_r + 1e-9, true);
     }
     m
 }
@@ -752,9 +781,7 @@ pub fn make_pipe(r_out: f64, r_in: f64, height: f64, segs: usize, op_id: u32) ->
     Ok(m)
 }
 
-/// Resample a closed 2D CCW polygon uniformly by perimeter arc-length to `n` vertices,
-/// phase-aligned so vertex 0 sits closest to angle 0 (+X from centroid) to prevent loft twist.
-fn resample_closed_2d(pts_raw: &[(f64, f64)], n: usize) -> Result<Vec<(f64, f64)>, String> {
+fn normalize_ccw_2d(pts_raw: &[(f64, f64)]) -> Result<Vec<(f64, f64)>, String> {
     if pts_raw.len() < 3 {
         return Err("loft profile requires at least 3 2D points".into());
     }
@@ -778,17 +805,67 @@ fn resample_closed_2d(pts_raw: &[(f64, f64)], n: usize) -> Result<Vec<(f64, f64)
     } else {
         pts_raw.to_vec()
     };
-    let mut cum = Vec::with_capacity(m + 1);
     let mut total = 0.0f64;
-    cum.push(total);
     for i in 0..m {
         let a = pts[i];
         let b = pts[(i + 1) % m];
         total += (b.0 - a.0).hypot(b.1 - a.1);
-        cum.push(total);
     }
     if total < 1e-9 {
         return Err("loft profile has zero perimeter".into());
+    }
+    Ok(pts)
+}
+
+/// Resample a closed 2D CCW polygon to `n` vertices. When `pts_raw.len() <= n`, preserves every
+/// original corner vertex exactly by subdividing edges proportionally to length; otherwise
+/// resamples uniformly by perimeter arc-length.
+fn resample_closed_2d(pts_raw: &[(f64, f64)], n: usize) -> Result<Vec<(f64, f64)>, String> {
+    let pts = normalize_ccw_2d(pts_raw)?;
+    let m = pts.len();
+    if m == n {
+        return Ok(pts);
+    }
+    let seg_lens: Vec<f64> = (0..m)
+        .map(|i| {
+            let a = pts[i];
+            let b = pts[(i + 1) % m];
+            (b.0 - a.0).hypot(b.1 - a.1)
+        })
+        .collect();
+    if m < n {
+        let mut counts = vec![1usize; m];
+        for _ in m..n {
+            let mut best_i = 0usize;
+            let mut best_step = -1.0f64;
+            for i in 0..m {
+                let step = seg_lens[i] / (counts[i] as f64);
+                if step > best_step {
+                    best_step = step;
+                    best_i = i;
+                }
+            }
+            counts[best_i] += 1;
+        }
+        let mut sampled = Vec::with_capacity(n);
+        for i in 0..m {
+            let a = pts[i];
+            let b = pts[(i + 1) % m];
+            let c = counts[i];
+            for k in 0..c {
+                let t = (k as f64) / (c as f64);
+                sampled.push((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t));
+            }
+        }
+        return Ok(sampled);
+    }
+    let total: f64 = seg_lens.iter().sum();
+    let mut cum = Vec::with_capacity(m + 1);
+    let mut acc = 0.0f64;
+    cum.push(acc);
+    for &len in &seg_lens {
+        acc += len;
+        cum.push(acc);
     }
     let mut sampled = Vec::with_capacity(n);
     let mut seg = 0usize;
@@ -875,7 +952,6 @@ pub fn make_loft_ext(
             return Err("loft section z elevation must be finite".into());
         }
     }
-    let segs = segs.clamp(8, 128);
     let mut ordered = sections.to_vec();
     ordered.sort_by(|a, b| a.0.total_cmp(&b.0));
     if let Some(pair) = ordered.windows(2).find(|pair| pair[0].0 == pair[1].0) {
@@ -885,9 +961,29 @@ pub fn make_loft_ext(
         ));
     }
 
+    let k0 = ordered[0].1.len();
+    let all_same_k = k0 >= 3 && ordered.iter().all(|(_, p)| p.len() == k0);
+    if segs == 0 && !all_same_k {
+        return Err(
+            "loft exact=true requires all cross-section profiles to have the same vertex count"
+                .into(),
+        );
+    }
+    // Equal-size rings already have a one-to-one correspondence. Resampling
+    // them rounds off corners and introduces slivers for subsequent bevels.
+    let segs = if all_same_k {
+        k0
+    } else {
+        segs.clamp(8, 128)
+    };
+
     let mut rings_2d: Vec<(f64, Vec<(f64, f64)>)> = Vec::with_capacity(ordered.len());
     for (z, prof) in &ordered {
-        let mut resampled = resample_closed_2d(prof, segs)?;
+        let mut resampled = if all_same_k {
+            normalize_ccw_2d(prof)?
+        } else {
+            resample_closed_2d(prof, segs)?
+        };
         if align {
             if let Some((_, prev)) = rings_2d.last() {
                 align_ring_to_prev(prev, &mut resampled);
@@ -1395,7 +1491,13 @@ pub fn make_text_3d(text: &str, height: f64, depth: f64, op_id: u32) -> Result<P
     if !unsupported.is_empty() {
         let list: Vec<String> = unsupported
             .iter()
-            .map(|c| if c.is_control() { format!("'{}'", c.escape_default()) } else { format!("'{c}'") })
+            .map(|c| {
+                if c.is_control() {
+                    format!("'{}'", c.escape_default())
+                } else {
+                    format!("'{c}'")
+                }
+            })
             .collect();
         return Err(format!(
             "text3d: unsupported character(s) {} (the built-in font has A-Z, 0-9, space and - . _ : only)",

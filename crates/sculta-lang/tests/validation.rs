@@ -114,6 +114,37 @@ fn pipe_valid_deform_argument_forms_still_shape_the_part() {
 }
 
 #[test]
+fn pipe_deform_refines_only_faces_that_cross_the_axis() {
+    // A twist about z turns each slice z = const rigidly, so a gear's end faces stay as they are,
+    // and subdivs= sets how finely the flanks are cut along z.
+    fn part(src: &str) -> std::sync::Arc<sculta_core::mesh::PolyMesh> {
+        let mut s = Scene::new();
+        s.strict_manifold = true;
+        if let Err(e) = eval_script(&mut s, Dialect::Pipe, src) {
+            panic!("valid script rejected: {src} -> {e}");
+        }
+        let Ok(g) = s.get_part("g") else {
+            panic!("no part g after: {src}");
+        };
+        std::sync::Arc::clone(g)
+    }
+    fn end_face_tris(m: &sculta_core::mesh::PolyMesh) -> usize {
+        let z0 = m.aabb().min.z;
+        (0..m.faces.len())
+            .filter(|&fi| m.faces[fi].verts.iter().all(|&v| (m.verts[v].z - z0).abs() < 1e-9))
+            .map(|fi| m.triangulate_face(fi).len())
+            .sum()
+    }
+    let gear = "g = gear(20, module=2, h=10)";
+    let twisted = |sd: usize| part(&format!("{gear} | deform(\"twist\", axis=z, angle=7.676, subdivs={sd})"));
+    let flat = end_face_tris(&part(gear));
+    let (coarse, fine) = (twisted(2), twisted(24));
+    assert_eq!(end_face_tris(&coarse), flat, "end faces were refined");
+    assert_eq!(end_face_tris(&fine), flat, "end faces were refined");
+    assert!(coarse.faces.len() < fine.faces.len(), "subdivs=2 gave {} triangles, subdivs=24 {}", coarse.faces.len(), fine.faces.len());
+}
+
+#[test]
 fn pipe_rejects_a_second_expression_on_the_same_line() {
     for (src, tok) in [
         ("x = 5 [2]", "'['"),
@@ -589,4 +620,81 @@ fn pipe_vcolor_and_bake_color_export_glb_color0() {
     assert!(err.contains("both low= and high="), "{err}");
     let err = pipe_err("p = box(1,1,1) | vcolor(steps=1)");
     assert!(err.contains("steps must be 0"), "{err}");
+}
+
+#[test]
+fn pipe_warns_when_mat_with_only_a_name_does_not_reuse_the_material() {
+    let eval = |s: &mut Scene, src: &str| {
+        eval_script(s, Dialect::Pipe, src)
+            .unwrap()
+            .warnings
+            .join(" | ")
+    };
+    let wood = "a = box(1,1,1) | mat(\"wood\", color=(0.6,0.4,0.2))";
+
+    // mat("wood") with only the name makes a second, grey "wood"; the export would carry both.
+    let mut s = Scene::new();
+    s.strict_manifold = true;
+    let w = eval(
+        &mut s,
+        &format!("{wood}\nb = box(1,1,1, at=(2,0,0)) | mat(\"wood\")"),
+    );
+    assert!(w.contains("line 2: mat(\"wood\") with only a name creates a default material. To reuse the material on a"), "{w}");
+    assert_eq!(
+        s.part_names(),
+        vec!["a".to_string(), "b".to_string()],
+        "a warning, not an error"
+    );
+
+    // In either order, on one part, in the call form, and in a later eval of the same scene.
+    for (setup, src, owner) in [
+        ("", "b = box(1,1,1) | mat(\"wood\")\na = box(1,1,1, at=(2,0,0)) | mat(\"wood\", color=(0.6,0.4,0.2))", "on a"),
+        ("", "c = box(1,1,1) | mat(\"wood\", color=(1,0,0), faces=\"top\") | mat(\"wood\", faces=\"side\")", "on c"),
+        ("", "a = box(1,1,1) | mat(\"wood\", color=(0.6,0.4,0.2))\nb = mat(box(1,1,1, at=(2,0,0)), \"wood\")", "on a"),
+        (wood, "b = box(1,1,1, at=(2,0,0)) | mat(\"wood\")", "on a"),
+    ] {
+        let mut s = Scene::new();
+        if !setup.is_empty() {
+            eval(&mut s, setup);
+        }
+        let w = eval(&mut s, src);
+        assert!(w.contains("with only a name") && w.contains(owner), "{src:?} -> {w}");
+    }
+
+    let repeated =
+        format!("{wood}\nb = box(1,1,1) | mat(\"wood\")\nc = box(1,1,1) | material(name=\"wood\")");
+    let w = eval(&mut Scene::new(), &repeated);
+    assert_eq!(w.matches("with only a name").count(), 1, "{w}");
+
+    // Only definitions referenced by final faces count.
+    for edit in [
+        r#"mat("wood") | mat("steel")"#,
+        r#"mat("wood", faces="missing")"#,
+        "mat(\"wood\")\ndel(\"b\")",
+        "mat(\"wood\")\na = box(1,1,1)",
+    ] {
+        let w = eval(
+            &mut Scene::new(),
+            &format!("{wood}\nb = box(1,1,1) | {edit}"),
+        );
+        assert!(!w.contains("with only a name"), "{edit:?} -> {w}");
+    }
+
+    // Repeated arguments, name-only twice, other names, a redefined part and palette
+    // variants of one name (a macro taking a colour) stay quiet.
+    for src in [
+        "a = box(1,1,1) | mat(\"mat\", color=(1,0,0))\nb = box(1,1,1) | mat()",
+        "a = box(1,1,1) | mat(\"wood\", color=(0.6,0.4,0.2))\nb = box(1,1,1, at=(2,0,0)) | mat(\"wood\", color=(0.6,0.4,0.2))",
+        "a = box(1,1,1) | mat(\"wood\")\nb = box(1,1,1, at=(2,0,0)) | mat(\"wood\")",
+        "a = box(1,1,1) | mat(\"wood\", color=(0.6,0.4,0.2))\nb = box(1,1,1, at=(2,0,0)) | mat(\"steel\")",
+        "a = box(1,1,1) | mat(\"wood\", color=(0.6,0.4,0.2))\na = box(1,1,1) | mat(\"wood\")",
+        "def book(c) = box(1,1,1) | mat(\"book\", color=c)\nb1 = book((1,0,0))\nb2 = book((0,0,1)) | move(2,0,0)",
+    ] {
+        let w = eval(&mut Scene::new(), src);
+        assert!(!w.contains("mat("), "{src:?} -> {w}");
+    }
+
+    // A later eval that assigns no material does not repeat the warning.
+    let w = eval(&mut s, "d = sphere(0.5, at=(4,0,0))");
+    assert!(!w.contains("mat("), "{w}");
 }

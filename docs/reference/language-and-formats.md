@@ -57,7 +57,7 @@ apples = sphere(0.04, at=[(0.3 * rand(i, 1), 0.2 * rand(i, 2), 0.04) for i in ra
 | `extrude2d` | `extrude2d([(x, y), ...], z0, z1, holes=)` | Watertight 2D polygon extrusion with optional inner hole loops. |
 | `pipe` | `pipe(ro, ri, h)` | Hollow cylinder (outer radius `ro`, inner radius `ri`); `segs=32`, range 3-128. |
 | `gear` | `gear(teeth, module=1.0, h=1.0, pressure_angle=20, bore=0)` | Involute spur gear (tooth 0 on `+X`; meshing pair at center distance `m*(z1+z2)/2` with gear 2 rotated `180/z2` degrees when `z2` is even, `0` degrees when `z2` is odd). |
-| `loft` | `loft([(z, [(x, y), ...]), ...])` | Lofted solid between planar cross-sections at heights `z`. |
+| `loft` | `loft([(z, [(x, y), ...]), ...])` | Equal-size profiles connect their original corners directly. With different vertex counts, `segs` (default 24, range 8–128) sets the ring size. Shorter profiles gain points along edges, longer ones are resampled by perimeter and may lose corners. Use `exact=true` to reject mismatched counts. |
 | `thread` | `thread(r0, r1, pitch, turns)` | Helical screw thread solid (`r0`/`r_minor`, `r1`/`r_major`). |
 | `sweep` | `sweep(profile2d, path3d, scale_end=1.0, twist=0.0, closed=false)` | Parallel-transport 3D rail sweep with optional taper and twist. |
 | `text3d` | `text3d("TEXT", height=0.5, depth=0.1)` | Watertight 3D extruded vector text (`size=` alias supported). |
@@ -142,10 +142,11 @@ Import and export support are tracked separately below for core Sculta (`sculta`
 | glTF 2.0 data | Imported on `load()` | Exported on `.glb` write | Notes |
 | --- | --- | --- | --- |
 | Positions & triangles (`POSITION`, `indices`, mode `4`) | Yes | Yes | Y-up converted to Z-up on import (legacy Z-up GLBs auto-detected; override with `yup=true\|false`), scaled between meters and `Scene.unit`, and vertices welded. |
-| Node hierarchy, world transforms & `EXT_mesh_gpu_instancing` | Baked to world coordinates | Re-emitted per named part/instance | `load()` merges visual primitives into one part in world space; `read_glb_parts()` splits per visual node while skipping `UCX_*` collision and `*_LOD1+` helper nodes. Export writes clean single-part or `--scene` node hierarchies. |
+| Node hierarchy, world transforms & `EXT_mesh_gpu_instancing` | Baked to world coordinates | Re-emitted per named part/instance | `load()` merges visual primitives into one part. `read_glb_parts()` splits them by visual node and skips `UCX_*` collision and `*_LOD1+` helper nodes. `load_scene()` keeps named ancestors as a `group()` path. A `--scene` export rebuilds those parents with identity transforms because their transforms are already baked into each part. Part names and generated instance names must be distinct. For example, a two-member `inst(..., name="peg")` reserves `peg_0` and `peg_1`. |
 | PBR scalar/color factors (`name`, `baseColorFactor`, `metallicFactor`, `roughnessFactor`, `emissiveFactor`, `doubleSided`, `KHR_materials_emissive_strength`, `KHR_materials_transmission`, `KHR_materials_ior`) | Yes | Yes | Linear ↔ display sRGB conversion; `alpha < 1` exports `alphaMode: "BLEND"`. |
-| Image textures (`baseColorTexture`, normal/roughness/metallic/AO maps, `images`, `samplers`) | Dropped | Not exported | Core Sculta exports solid PBR factors only. |
-| UV coordinates (`TEXCOORD_0`) | Dropped | Generated fresh only after `unwrap()` | Imported UVs are not kept; run `\| unwrap(...)` to generate new LSCM UVs on export. |
+| Base-colour and emissive images (`baseColorTexture`, `emissiveTexture`, their `images` and `samplers`) | Yes, as PNG/JPEG bytes when sampled through `TEXCOORD_0` | Yes, unchanged | Images are copied, never decoded or resized. An image sampled through another UV set, stored outside the GLB, or in another format is dropped. A material none of whose faces has UVs is written without its images; faces without UVs in a material that has some get box-projected UVs. |
+| Normal, metallic-roughness and occlusion maps | Dropped | Not exported | |
+| UV coordinates (`TEXCOORD_0`) | Yes | Yes | Imported UVs are kept; `\| unwrap(...)` replaces them with new LSCM UVs. |
 | Normals (`NORMAL`) & tangents (`TANGENT`) | Dropped | Recomputed on export | Export writes flat face normals by default, or angle-weighted smooth normals after `\| smooth(...)`; tangents are not written. |
 | Vertex colors (`COLOR_0`) | Dropped | Not exported | Per-vertex color attributes are not stored in core `PolyMesh`. |
 | Skeletons, skin weights (`JOINTS_0`/`WEIGHTS_0`), morph targets, animations, cameras & lights | Dropped | Not exported | Handled downstream in Blender or dedicated companion tools. |

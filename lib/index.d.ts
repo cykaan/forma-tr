@@ -130,6 +130,8 @@ export interface ScultaFeaturesResult {
 
 export interface ScultaObservation {
   ok: boolean;
+  /** A shifted Boolean was accepted in the current scene history. Undo and rollback restore this flag. */
+  boolean_approximate: boolean;
   elapsed_ms: number;
   parts: Record<string, ScultaInvariants>;
   diff: string;
@@ -145,7 +147,7 @@ export interface LoadScultaOptions {
 export interface SessionEvalOptions {
   /** Modeling notation: `"pipe"` (default) or `"compact"`. */
   dialect?: ScultaDialect;
-  /** Roll back automatically if strict manifold/invariant checks fail (default `true`). */
+  /** Roll back on strict manifold/invariant checks or known Boolean perturbation (default `true`). */
   strict?: boolean;
   /** Model unit (`m|cm|mm|um|in|ft`; defaults to current scene unit / `"m"`). */
   unit?: ScultaUnit | string;
@@ -241,7 +243,7 @@ export class ScultaEngine {
 export function loadSculta(wasmSource?: WasmSource, opts?: LoadScultaOptions): Promise<ScultaEngine>;
 /** One-shot helper: evaluate a script and return the parsed Observation. */
 export function evalPipe(code: string, opts?: EvalOptions): Promise<ScultaObservation>;
-/** One-shot helper: evaluate a script and export binary bytes. */
+/** Exports bytes only if no known Boolean shift occurred. Use a session to review approximations. */
 export function exportMesh(
   code: string,
   format?: ScultaExportFormat,
