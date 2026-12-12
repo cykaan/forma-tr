@@ -50,9 +50,12 @@ wildcard_imports = "warn"
 dbg_macro = "warn"
 todo = "warn"
 
+# Forma-TR: size-first release build (the CLI must stay under 3 MB). Measured on the
+# sculta-based CLI: 3.89 MB -> 2.91 MB, about 1.5x slower on boolean-heavy scripts.
+# `panic` stays "unwind": the MCP and server recover from kernel panics with catch_unwind.
 [profile.release]
-opt-level = 3
-lto = "thin"
+opt-level = "z"
+lto = "fat"
 codegen-units = 1
 strip = "symbols"
 
