@@ -12,7 +12,7 @@
 > - Büyük modeller: 200.000 yerine 2.000.000 üçgene kadar model açılabiliyor (ayarlanabilir: `--max-faces` veya `SCULTA_MAX_FACES`). Sınırı aşan STL dosyaları "dosya bozuk" yerine "model çok büyük" hatası veriyor.
 > - Orijinalin bütün güncellemeleri dahil (sculta adına geçiş, yeni matematik fonksiyonları `min` `max` `floor` `ceil` `round` `pow` `clamp` `rand(i, seed)`, hız ve kararlılık düzeltmeleri). Orijinale önerdiğimiz düzeltmelerin çoğu orada da kabul edildi.
 >
-> **Boyut hedefi:** komut satırı programı en fazla 3 MB (şu an 2,91 MB; orijinal belgelerdeki ~1,7 MB değeri Forma-TR için geçerli değil).
+> **Boyut hedefi:** komut satırı programı en fazla 3,3 MB (şu an 3,23 MB; orijinal belgelerdeki ~1,7 MB değeri Forma-TR için geçerli değil).
 >
 > Orijinal belgeler aşağıda değiştirilmeden duruyor.
 
