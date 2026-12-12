@@ -22,6 +22,23 @@ pub struct Texture {
     pub sampler: [u16; 4],
 }
 
+impl Texture {
+    /// A base-colour texture from PNG or JPEG file bytes, sampled with linear mip-mapped
+    /// filtering and repeat wrapping so projected UVs tile it (Forma-TR `mat(texture=)`).
+    pub fn from_image_bytes(name: impl Into<String>, bytes: Vec<u8>) -> Result<Self, String> {
+        let name = name.into();
+        let mime = if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+            "image/png"
+        } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+            "image/jpeg"
+        } else {
+            return Err(format!("texture '{name}' is not a PNG or JPEG image"));
+        };
+        // LINEAR, LINEAR_MIPMAP_LINEAR, REPEAT, REPEAT.
+        Ok(Self { name, mime, data: Arc::from(bytes), sampler: [9729, 9987, 10497, 10497] })
+    }
+}
+
 /// An immutable semantic face tag. Clones share one allocation, so copying a mesh does not copy
 /// every face's tag strings. Serialized as a plain string.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -1220,6 +1237,35 @@ impl PolyMesh {
     /// Assign a PBR material to all faces, or only faces matching `tag_filter`
     /// (parsed as a [`crate::selector::FaceSelector`] so semantic selectors like `"sides"`,
     /// `"all"`, `"top"`, `"z>0"`, as well as arbitrary face tags, all work uniformly).
+    /// Give every face that uses material `mat_id` and has no UVs yet box-projected UVs
+    /// (each face projected along its dominant normal axis), `scale` repeats per model unit.
+    /// Faces that already carry UVs (from `unwrap()` or an import) keep them.
+    pub fn project_uvs_for_material(&mut self, mat_id: u16, scale: f64) {
+        for fi in 0..self.faces.len() {
+            let f = &self.faces[fi];
+            if f.mat_id != mat_id || !f.uvs.is_empty() || f.verts.len() < 3 {
+                continue;
+            }
+            let n = self.face_normal(fi);
+            let (ax, ay, az) = (n.x.abs(), n.y.abs(), n.z.abs());
+            let uvs = self.faces[fi]
+                .verts
+                .iter()
+                .map(|&vi| {
+                    let p = self.verts[vi] * scale;
+                    if az >= ax && az >= ay {
+                        [p.x as f32, p.y as f32]
+                    } else if ax >= ay {
+                        [p.y as f32, p.z as f32]
+                    } else {
+                        [p.x as f32, p.z as f32]
+                    }
+                })
+                .collect();
+            self.faces[fi].uvs = uvs;
+        }
+    }
+
     pub fn assign_material(&mut self, mat: Material, tag_filter: Option<&str>) {
         if let Some(filter) = tag_filter {
             if let Ok(sel) = crate::selector::FaceSelector::parse_simple(filter) {

@@ -992,6 +992,9 @@ fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
             "transmission",
             "ior",
             "double_sided",
+            "texture",
+            "tex",
+            "texture_scale",
             "faces",
             "tag",
         ],
@@ -3856,8 +3859,35 @@ impl<'a> Parser<'a> {
                     .transpose()?
                     .unwrap_or("mat")
                     .to_string();
+                // Forma-TR: an image texture, multiplied by `color` (white unless given).
+                let texture = match kw.get("texture").or_else(|| kw.get("tex")) {
+                    Some(tv) => {
+                        let path = tv.as_str(&ctx)?;
+                        let bytes = self
+                            .scene
+                            .read_asset_bytes(path, 32 * 1024 * 1024)
+                            .map_err(|e| format!("{ctx}: texture: {e}"))?;
+                        Some(sculta_core::Texture::from_image_bytes(path, bytes).map_err(|e| format!("{ctx}: {e}"))?)
+                    }
+                    None => None,
+                };
+                let texture_scale = match kw.get("texture_scale") {
+                    Some(_) if texture.is_none() => {
+                        return Err(format!("{ctx}: texture_scale needs texture=\"file.png\""));
+                    }
+                    Some(v) => {
+                        let s = v.as_num(&ctx)?;
+                        if !s.is_finite() || s <= 0.0 {
+                            return Err(format!("{ctx}: texture_scale must be positive (got {s})"));
+                        }
+                        s
+                    }
+                    None => 1.0,
+                };
                 let mut rgba = if let Some(cv) = kw.get("color").or_else(|| pos.get(1)) {
                     cv.as_rgba(&ctx)?
+                } else if texture.is_some() {
+                    [1.0, 1.0, 1.0, 1.0]
                 } else {
                     [0.78, 0.80, 0.84, 1.0]
                 };
@@ -3934,8 +3964,10 @@ impl<'a> Parser<'a> {
                     transmission: transmission.clamp(0.0, 1.0),
                     ior: ior.clamp(1.0, 3.0),
                     double_sided,
+                    base_color_tex: texture,
                     ..Default::default()
                 };
+                let textured = mat.base_color_tex.is_some().then(|| mat.name.clone());
                 if (pos.len() == 1 || (pos.is_empty() && kw.contains_key("name")))
                     && kw
                         .keys()
@@ -3951,6 +3983,11 @@ impl<'a> Parser<'a> {
                         });
                 }
                 mesh.assign_material(mat, tag_filter);
+                if let Some(name) = textured {
+                    if let Some(id) = mesh.materials.iter().rposition(|m| m.name == name) {
+                        mesh.project_uvs_for_material(id as u16, texture_scale);
+                    }
+                }
                 Ok(mesh)
             }
             "color" => {

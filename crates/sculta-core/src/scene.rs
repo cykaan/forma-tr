@@ -399,6 +399,23 @@ impl Scene {
         Ok(mesh)
     }
 
+    /// Raw bytes of an attached asset or, when filesystem import is allowed, a file under the
+    /// same root rules as `load()` (Forma-TR: image textures for `mat(texture=)`).
+    pub fn read_asset_bytes(&self, path_or_key: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
+        if let Some(bytes) = self.assets.get(path_or_key) {
+            if bytes.len() > max_bytes {
+                return Err(format!("'{path_or_key}' exceeds max size ({max_bytes} bytes)"));
+            }
+            return Ok(bytes.clone());
+        }
+        let path = self.resolve_import_path(path_or_key)?;
+        let meta = std::fs::metadata(&path).map_err(|e| format!("cannot read '{path_or_key}': {e}"))?;
+        if meta.len() as usize > max_bytes {
+            return Err(format!("'{path_or_key}' exceeds max size ({max_bytes} bytes)"));
+        }
+        std::fs::read(&path).map_err(|e| format!("cannot read '{path_or_key}': {e}"))
+    }
+
     fn resolve_import_path(&self, path_or_key: &str) -> Result<std::path::PathBuf, String> {
         if !self.allow_fs_import {
             return Err(format!(
