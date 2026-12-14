@@ -37,7 +37,7 @@ function printHelp() {
       `  --out, -o FILE        Write a mesh or PNG. Repeat or separate paths with commas for eval and lint.\n` +
       `  --render PNG          Render studio preview PNG (combine with --scene for full assembly)\n` +
       `  --view VIEW           Preview angle: quad|front|back|right|left|top|iso (default: quad)\n` +
-      `  --size PX             Preview PNG size in pixels (default: 512)\n` +
+      `  --size PX             Preview PNG size in pixels, 128 to 2048 (default: 512)\n` +
       `  --draw SVG            Emit 3-view orthographic blueprint SVG (combine with --scene for full assembly)\n` +
       `  --unit, -u UNIT       Model unit: m|cm|mm|um|in|ft (default: m)\n` +
       `  --strict/--no-strict  Enforce watertight manifold geometry and reject perturbed Boolean results (default: --strict)\n` +
@@ -202,6 +202,10 @@ async function main() {
         usageErr(`invalid --size '${raw}': expected positive integer up to 4294967295`);
       }
       renderSize = parsed;
+      const drawn = Math.min(Math.max(parsed, 128), 2048);
+      if (drawn !== parsed) {
+        process.stderr.write(`WARN: --size ${parsed} renders at ${drawn} px (previews are 128 to 2048 px)\n`);
+      }
     } else if (a === "--view") {
       renderView = requireVal(args, i++, a, "value (quad|front|back|right|left|top|iso)");
     } else if (a === "--strict") {

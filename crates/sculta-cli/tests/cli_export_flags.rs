@@ -159,3 +159,33 @@ fn unsupported_later_format_preserves_existing_output() {
     }
     std::fs::remove_file(saved).expect("remove fixture");
 }
+
+#[test]
+fn size_outside_the_preview_range_says_what_it_renders_at() {
+    let png_side = |path: &PathBuf| {
+        let png = std::fs::read(path).expect("test setup");
+        let _ = std::fs::remove_file(path);
+        u32::from_be_bytes([png[16], png[17], png[18], png[19]])
+    };
+    for (size, drawn) in [("16", 128), ("3000", 2048)] {
+        let png = std::env::temp_dir().join(format!("sculta_cli_size_{size}_{}.png", std::process::id()));
+        let (code, err) = run_sculta(
+            &["eval", "--render", png.to_str().unwrap(), "--size", size, "--view", "top", "-"],
+            "a = box(1, 1, 1)\n",
+        );
+        assert_eq!(code, 0, "{err}");
+        assert!(
+            err.contains(&format!("WARN: --size {size} renders at {drawn} px (previews are 128 to 2048 px)")),
+            "{err}"
+        );
+        assert_eq!(png_side(&png), drawn);
+    }
+    let png = std::env::temp_dir().join(format!("sculta_cli_size_256_{}.png", std::process::id()));
+    let (code, err) = run_sculta(
+        &["eval", "--render", png.to_str().unwrap(), "--size", "256", "--view", "top", "-"],
+        "a = box(1, 1, 1)\n",
+    );
+    assert_eq!(code, 0, "{err}");
+    assert!(!err.contains("WARN: --size"), "{err}");
+    assert_eq!(png_side(&png), 256);
+}

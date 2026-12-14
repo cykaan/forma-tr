@@ -64,7 +64,7 @@ fn print_help() {
            --out, -o FILE        Write a mesh or PNG. Repeat or separate paths with commas for eval and lint.\n\
            --render PNG          Render studio preview PNG (combine with --scene for full assembly)\n\
            --view VIEW           Preview angle: quad|front|back|right|left|top|iso (default: quad)\n\
-           --size PX             Preview PNG size in pixels (default: 512)\n\
+           --size PX             Preview PNG size in pixels, 128 to 2048 (default: 512)\n\
            --camera FILE         Render one JSON camera frame (eye, target, up, width, height,\n\
                                  and ortho_height or fov_y_degrees)\n\
            --draw SVG            Emit 3-view orthographic blueprint SVG (combine with --scene for full assembly)\n\
@@ -453,6 +453,12 @@ fn main() {
                 if render_size == 0 {
                     eprintln!("ERR: invalid --size '0': expected positive integer");
                     process::exit(2);
+                }
+                // The renderer draws previews from 128 to 2048 px; say so instead of a PNG of
+                // another size with no word.
+                let drawn = render_size.clamp(128, 2048);
+                if drawn != render_size {
+                    eprintln!("WARN: --size {render_size} renders at {drawn} px (previews are 128 to 2048 px)");
                 }
                 i += 2;
             }
