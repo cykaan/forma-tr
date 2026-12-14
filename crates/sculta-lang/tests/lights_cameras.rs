@@ -1,4 +1,4 @@
-//! Forma-TR: `light()` and `camera()` scene objects, undo/rollback, and `.glb` export.
+//! Sculta-TR: `light()` and `camera()` scene objects, undo/rollback, and `.glb` export.
 
 use sculta_core::{LightKind, Scene};
 use sculta_lang::{eval_script, Dialect};

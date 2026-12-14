@@ -1,4 +1,4 @@
-//! Forma-TR: base-color image textures via `mat(..., texture="img.png", texture_scale=)`, built on
+//! Sculta-TR: base-color image textures via `mat(..., texture="img.png", texture_scale=)`, built on
 //! sculta's own material textures. Parts without UVs get box-projected UVs, `texture_scale`
 //! repeats per model unit; parts that already carry UVs (from `unwrap()`) keep them.
 

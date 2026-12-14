@@ -1,8 +1,8 @@
-# Forma-TR
+# Sculta-TR
 
 > **Bu depo, [wrong-nebula/sculta](https://github.com/wrong-nebula/sculta) (eski adıyla Forma) projesinden türetilmiş (fork) Türkçe odaklı bir versiyondur.** Orijinalin bütün emeği ve hakları sahiplerine aittir. Bu versiyon da orijinali gibi [GPL-3.0-or-later](LICENSE) lisanslıdır.
 >
-> **Forma-TR'de eklenenler:**
+> **Sculta-TR'de eklenenler:**
 > - 3D yazıda (`text3d`) Türkçe harfler: Ç Ğ İ I Ö Ş Ü ve â î û. Küçük harfler Türkçe kurala göre büyütülür (i → İ, ı → I).
 > - Listeler üzerinde döngü: `[e for p in noktalar]`
 > - Koşul ifadesi: `a if koşul else b`, karşılaştırmalar (`<` `<=` `>` `>=` `==` `!=`) ve `and` / `or` / `not`
@@ -12,7 +12,7 @@
 > - Büyük modeller: 200.000 yerine 2.000.000 üçgene kadar model açılabiliyor (ayarlanabilir: `--max-faces` veya `SCULTA_MAX_FACES`). Sınırı aşan STL dosyaları "dosya bozuk" yerine "model çok büyük" hatası veriyor.
 > - Orijinalin bütün güncellemeleri dahil (sculta adına geçiş, yeni matematik fonksiyonları `min` `max` `floor` `ceil` `round` `pow` `clamp` `rand(i, seed)`, hız ve kararlılık düzeltmeleri). Orijinale önerdiğimiz düzeltmelerin çoğu orada da kabul edildi.
 >
-> **Boyut hedefi:** komut satırı programı en fazla 3,3 MB (şu an 3,23 MB; orijinal belgelerdeki ~1,7 MB değeri Forma-TR için geçerli değil).
+> **Boyut hedefi:** komut satırı programı en fazla 3,3 MB (şu an 3,23 MB; orijinal belgelerdeki ~1,7 MB değeri Sculta-TR için geçerli değil).
 >
 > Orijinal belgeler aşağıda değiştirilmeden duruyor.
 

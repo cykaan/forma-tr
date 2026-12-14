@@ -426,7 +426,7 @@ impl Scene {
     }
 
     /// Raw bytes of an attached asset or, when filesystem import is allowed, a file under the
-    /// same root rules as `load()` (Forma-TR: image textures for `mat(texture=)`).
+    /// same root rules as `load()` (Sculta-TR: image textures for `mat(texture=)`).
     pub fn read_asset_bytes(&self, path_or_key: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
         if let Some(bytes) = self.assets.get(path_or_key) {
             if bytes.len() > max_bytes {

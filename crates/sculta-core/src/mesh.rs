@@ -24,7 +24,7 @@ pub struct Texture {
 
 impl Texture {
     /// A base-colour texture from PNG or JPEG file bytes, sampled with linear mip-mapped
-    /// filtering and repeat wrapping so projected UVs tile it (Forma-TR `mat(texture=)`).
+    /// filtering and repeat wrapping so projected UVs tile it (Sculta-TR `mat(texture=)`).
     pub fn from_image_bytes(name: impl Into<String>, bytes: Vec<u8>) -> Result<Self, String> {
         let name = name.into();
         let mime = if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {

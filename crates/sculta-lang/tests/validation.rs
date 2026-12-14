@@ -146,7 +146,7 @@ fn pipe_deform_refines_only_faces_that_cross_the_axis() {
 
 #[test]
 fn pipe_rejects_a_second_expression_on_the_same_line() {
-    // Forma-TR: `xs[i]` is list indexing, so `[` right after a value is not a second
+    // Sculta-TR: `xs[i]` is list indexing, so `[` right after a value is not a second
     // expression here (see lang_control_flow.rs); indexing a number is its own error.
     for (src, tok) in [
         ("a = box(1,1,1) box(2,2,2)", "identifier 'box'"),

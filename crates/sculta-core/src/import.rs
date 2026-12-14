@@ -1146,7 +1146,7 @@ fn read_glb_geometry(
 }
 
 /// Lights and cameras of a `.glb` in Sculta's axes (Z-up unless the file says otherwise), in the
-/// file's metres. Forma-TR writes them with `light(...)` / `camera(...)`; this reads them back so a
+/// file's metres. Sculta-TR writes them with `light(...)` / `camera(...)`; this reads them back so a
 /// `load_scene` round trip keeps the stage.
 #[derive(Debug, Default)]
 pub struct GlbStage {

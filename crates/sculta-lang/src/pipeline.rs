@@ -3367,7 +3367,7 @@ impl<'a> Parser<'a> {
                     sculta_core::import::union_glb_parts(parts)
                         .map_err(|e| format!("{ctx}: {e}"))?
                 } else {
-                    // Forma-TR: lights and cameras saved in the file come back too.
+                    // Sculta-TR: lights and cameras saved in the file come back too.
                     let stage = self.scene.load_glb_stage(path, yup).map_err(|e| format!("{ctx}: {e}"))?;
                     let tx = self.scene.begin_transaction();
                     for (part, group, mesh) in parts {
@@ -3967,7 +3967,7 @@ impl<'a> Parser<'a> {
                     .transpose()?
                     .unwrap_or("mat")
                     .to_string();
-                // Forma-TR: an image texture, multiplied by `color` (white unless given).
+                // Sculta-TR: an image texture, multiplied by `color` (white unless given).
                 let texture = match kw.get("texture").or_else(|| kw.get("tex")) {
                     Some(tv) => {
                         let path = tv.as_str(&ctx)?;

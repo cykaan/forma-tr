@@ -1,4 +1,4 @@
-//! Forma-TR language additions: iterating over lists, lazy `a if c else b` conditionals with
+//! Sculta-TR language additions: iterating over lists, lazy `a if c else b` conditionals with
 //! comparison and boolean operators.
 
 use sculta_core::Scene;
